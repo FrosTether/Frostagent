@@ -1,0 +1,27 @@
+"$schema" = "./node_modules/wrangler/config-schema.json"
+name = "frostagent"
+main = "src/index.ts"
+compatibility_date = "2026-12-28"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[vars]
+AGENT_NAME = "Frostagent"
+PUBLIC_URL = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "frostagent"
+database_id = "00000000-0000-0000-0000-000000000001"
+migrations_dir = "migrations"
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.01
