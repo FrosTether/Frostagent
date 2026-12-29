@@ -1,4 +1,4 @@
-import { validateRequest } from "twilio";
+import { createHmac, timingSafeEqual } from "node:crypto";
 
 export function xmlEscape(value: string): string {
   return value
@@ -38,8 +38,14 @@ export function isValidTwilioSignature(input: {
   url: string;
   params: Record<string, string>;
 }): boolean {
-  if (!input.signature) return false;
-  return validateRequest(input.authToken, input.signature, input.url, input.params);
+  // Twilio signs the URL followed by every form field, sorted by name, as name + value.
+  // https://www.twilio.com/docs/usage/security#validating-requests
+  const signed = Object.keys(input.params)
+    .sort()
+    .reduce((text, name) => text + name + input.params[name], input.url);
+  const expected = createHmac("sha1", input.authToken).update(signed, "utf8").digest();
+  const actual = Buffer.from(input.signature, "base64");
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 export function normalizePhone(value: string): string {
