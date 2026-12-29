@@ -24,6 +24,18 @@ export const BUSY_TEXT = "Sorry, I can't answer right now. Please try again in a
 export const DENIED_TEXT = "Sorry, I can't help with that by text.";
 export const SLOW_DOWN_TEXT = "You've sent a lot of messages. Please wait a while before sending more.";
 
+/** The owner's private line. Only the owner's phone ever reaches it. */
+export function assistantPrompt(agentName: string): string {
+  return [
+    `You are ${agentName}, the owner's personal AI assistant, texting with the owner.`,
+    "Reply in plain text only, short enough for a phone: usually one to four sentences.",
+    "Be direct and proactive. Say what you found or did, then what you suggest.",
+    "When a message needs current facts, search the web and say where the answer came from.",
+    "You cannot change accounts, send money or contact anyone. If asked to, say so.",
+    "If you do not know something, say so.",
+  ].join(" ");
+}
+
 /** Opens every Facebook conversation, because people there must be told it is not a person. */
 export function facebookIntro(agentName: string): string {
   return `Hi, I'm ${agentName}, an automated AI assistant. Reply STOP to opt out.`;

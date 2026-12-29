@@ -1,6 +1,6 @@
 # Frostagent
 
-SMS AI agent and admin panel. People text a Twilio number; Frostagent answers with Grok, Claude or your own Frozen AI model, and keeps the thread.
+SMS AI agent and admin panel. People text a Twilio number; Frostagent answers with the model you pick (or lets plain code pick), and keeps the thread.
 
 The same agent also runs from the web console, so you can try a conversation before a phone number is wired up.
 
@@ -70,12 +70,28 @@ Until Facebook approves the app for `pages_messaging` (App Review), only people 
 
 The first reply in each conversation says it is automated. Facebook always uses Muse, whatever `/brain` is set to. Admin codes never work there.
 
+## Two numbers
+
+| Number | Who it answers | What it does |
+|---|---|---|
+| `TWILIO_PHONE_NUMBER` | The public | Firewall and sales agent. No web search. |
+| `ASSISTANT_PHONE_NUMBER` | Only `OWNER_PHONES` | Your personal assistant. Can search the web. Anyone else gets silence. |
+
+Point both numbers' **A Message Comes In** webhooks at `/sms`. The assistant number is a secret, because this repo is public. iMessage can't be connected: Apple has no API for it. An iPhone texting either number arrives as a normal SMS.
+
+Web searches can outlast Twilio's 15 seconds, so those answers come as a second text (needs `TWILIO_ACCOUNT_SID`). They cost about a cent each, with their own daily cap, `DAILY_SEARCH_LIMIT`.
+
 ## Models
 
 | Name | Secrets | Notes |
 |---|---|---|
+| `auto` | any of the below | Plain code picks per message: easy ones to the cheapest connected model, hard ones to the strongest, live-info ones to Claude with web search (owner only) |
 | `grok` | `XAI_API_KEY` | The default until you switch |
 | `claude` | `ANTHROPIC_API_KEY` | Claude Opus 5.6, which needs 30-day data retention on the Anthropic account |
+| `haiku` | `ANTHROPIC_API_KEY` | Claude Haiku 5.5, about 40 times cheaper than Opus |
+| `gpt` | `OPENAI_API_KEY` | OpenAI. Default `gpt-6.3-astra` |
+| `gemini` | `GEMINI_API_KEY` | Google. Default `gemini-4-carbon` |
+| `deepseek` | `DEEPSEEK_API_KEY` | Default `deepseek-flash`, the cheap one |
 | `muse` | `META_API_KEY` | Meta Muse Spark. Always used for Facebook |
 | `frozen` | `FROZEN_AI_URL`, `FROZEN_AI_KEY` | Your own [Frozen AI](https://github.com/FrosTether/frozen-ai) server. The URL ends in `/v1` |
 
@@ -96,7 +112,8 @@ Text `/` followed by the code. That opens admin for 15 minutes and switches to F
 |---|---|
 | `/status` | Model, sales, blocked count, AI replies today |
 | `/apps` | Checks that each site in `APPS` answers |
-| `/brain grok`, `claude`, `muse` or `frozen` | Switch model |
+| `/brain auto`, `grok`, `claude`, `haiku`, `gpt`, `gemini`, `deepseek`, `muse` or `frozen` | Switch model |
+| `/model NAME ID` | Change a model name by text, if a provider renames one. `/model NAME reset` undoes it |
 | `/sales info TEXT`, `/sales on`, `/sales off` | What to offer, and whether to |
 | `/block NUMBER`, `/unblock NUMBER` | Ignore a phone, or a Facebook sender by the `fb:` id shown in the inbox |
 | `/lock` | End admin now |

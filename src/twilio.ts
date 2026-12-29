@@ -48,6 +48,26 @@ export function isValidTwilioSignature(input: {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
+/** Sends a text through Twilio's REST API, for replies that take longer than a webhook may. */
+export async function sendSms(input: {
+  accountSid: string;
+  authToken: string;
+  from: string;
+  to: string;
+  body: string;
+}): Promise<void> {
+  const response = await fetch(
+    `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(input.accountSid)}/Messages.json`,
+    {
+      method: "POST",
+      headers: { Authorization: `Basic ${btoa(`${input.accountSid}:${input.authToken}`)}` },
+      body: new URLSearchParams({ From: input.from, To: input.to, Body: input.body.slice(0, 1500) }),
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  if (!response.ok) throw new Error(`Twilio refused the text (${response.status})`);
+}
+
 export function normalizePhone(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return "";

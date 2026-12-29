@@ -1,4 +1,12 @@
-import { BRAIN_LABEL, BRAINS, brainReady, isBrain, sha256Hex, switchTarget } from "./brains";
+import {
+  BRAIN_LABEL,
+  BRAINS,
+  brainReady,
+  isBrain,
+  MODEL_NAMES,
+  sha256Hex,
+  switchTarget,
+} from "./brains";
 import type { Store } from "./store";
 import { isFacebookContact } from "./facebook";
 import { normalizePhone } from "./twilio";
@@ -9,7 +17,7 @@ const MAX_FAILURES = 5;
 const MAX_SALES_INFO = 2000;
 
 export const ADMIN_HELP =
-  "Commands: /status, /apps, /brain grok|claude|muse|frozen, /sales on|off, /sales info TEXT, /block NUMBER, /unblock NUMBER, /lock";
+  "Commands: /status, /apps, /brain auto|grok|claude|haiku|gpt|gemini|deepseek|muse|frozen, /model NAME ID, /sales on|off, /sales info TEXT, /block NUMBER, /unblock NUMBER, /lock";
 
 /** Admin codes are never stored and never sent to a model, even when mistyped. */
 export function containsCode(env: AgentSecrets, phone: string, body: string): boolean {
@@ -23,6 +31,10 @@ export function containsCode(env: AgentSecrets, phone: string, body: string): bo
 function adminCode(env: AgentSecrets): string {
   const digits = (env.ADMIN_CODE ?? "").replace(/\D/g, "");
   return digits.length >= 6 ? digits : "";
+}
+
+export function isOwner(env: AgentSecrets, phone: string): boolean {
+  return ownerPhones(env).includes(phone);
 }
 
 function ownerPhones(env: AgentSecrets): string[] {
@@ -83,7 +95,7 @@ export async function runCommand(
       const status = await adminStatus(store, env);
       return [
         `Brain: ${BRAIN_LABEL[status.brain]}${status.ready[status.brain] ? "" : " (not connected)"}.`,
-        `Connected: ${BRAINS.filter((b) => status.ready[b]).map((b) => BRAIN_LABEL[b]).join(", ") || "none"}.`,
+        `Connected: ${BRAINS.filter((b) => b !== "auto" && status.ready[b]).map((b) => BRAIN_LABEL[b]).join(", ") || "none"}.`,
         `Sales: ${status.sales ? "on" : "off"}.`,
         `Blocked: ${status.blocked.length}.`,
         `AI replies today: ${status.aiToday} of ${status.aiLimit}.`,
@@ -92,11 +104,25 @@ export async function runCommand(
     case "apps":
       return checkApps(env.APPS ?? "");
     case "brain": {
-      const brain = argument.toLowerCase();
-      if (!isBrain(brain)) return "Use /brain grok, /brain claude, /brain muse or /brain frozen.";
+      const brain = argument.toLowerCase().replace(/^gpt$/, "openai");
+      if (!isBrain(brain)) return `Use /brain with: ${BRAINS.join(", ")} (gpt for OpenAI).`;
       if (!brainReady(brain, env)) return `${BRAIN_LABEL[brain]} isn't connected yet. Nothing changed.`;
       await store.setSetting("brain", brain);
       return `Now using ${BRAIN_LABEL[brain]}.`;
+    }
+    case "model": {
+      const [rawName = "", id = ""] = argument.split(/\s+/);
+      const name = rawName.toLowerCase().replace(/^gpt$/, "openai");
+      if (!(MODEL_NAMES as string[]).includes(name)) {
+        return `Use /model ${MODEL_NAMES.join("|")} MODEL_ID, or /model NAME reset.`;
+      }
+      if (id === "reset" || id === "") {
+        await store.setSetting(`model:${name}`, "");
+        return `${BRAIN_LABEL[name as keyof typeof BRAIN_LABEL]} is back on its built-in model.`;
+      }
+      if (!/^[\w.:/-]{2,80}$/.test(id)) return "That doesn't look like a model ID.";
+      await store.setSetting(`model:${name}`, id);
+      return `${BRAIN_LABEL[name as keyof typeof BRAIN_LABEL]} now uses ${id}.`;
     }
     case "sales": {
       const info = /^info\s+([\s\S]+)$/i.exec(argument)?.[1]?.trim();
@@ -136,18 +162,18 @@ export async function runCommand(
 export async function adminStatus(store: Store, env: AgentSecrets) {
   return {
     brain: await currentBrain(store),
-    ready: {
-      grok: brainReady("grok", env),
-      claude: brainReady("claude", env),
-      muse: brainReady("muse", env),
-      frozen: brainReady("frozen", env),
-    },
+    ready: Object.fromEntries(BRAINS.map((b) => [b, brainReady(b, env)])) as Record<Brain, boolean>,
     sales: (await store.getSetting("sales")) === "on",
     salesInfo: (await store.getSetting("sales_info")) ?? "",
     blocked: await store.listBlocked(),
     aiToday: await store.aiCallsToday(),
     aiLimit: dailyLimit(env),
   };
+}
+
+export function searchLimit(env: AgentSecrets): number {
+  const value = Number(env.DAILY_SEARCH_LIMIT);
+  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 30;
 }
 
 export function dailyLimit(env: AgentSecrets): number {

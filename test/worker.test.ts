@@ -36,7 +36,11 @@ beforeEach(async () => {
   calls = [];
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
-    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    const raw = init?.body ? String(init.body) : null;
+    let body: any = raw;
+    try {
+      body = raw ? JSON.parse(raw) : null;
+    } catch {} // Twilio's REST API takes a form, not JSON
     calls.push({ url, body, headers: new Headers(init?.headers) });
     if (url.includes("api.anthropic.com")) {
       return Response.json({
@@ -51,6 +55,10 @@ beforeEach(async () => {
     }
     if (url.includes("frozen.test")) return Response.json({ choices: [{ message: { content: "from frozen" } }] });
     if (url.includes("api.x.ai")) return Response.json({ choices: [{ message: { content: "from grok" } }] });
+    if (url.includes("api.openai.com")) return Response.json({ choices: [{ message: { content: "from gpt" } }] });
+    if (url.includes("api.deepseek.com")) return Response.json({ choices: [{ message: { content: "from deepseek" } }] });
+    if (url.includes("generativelanguage")) return Response.json({ choices: [{ message: { content: "from gemini" } }] });
+    if (url.includes("api.twilio.com")) return Response.json({ sid: "SM1" });
     if (url.includes("api.meta.ai")) return Response.json({ choices: [{ message: { content: "from muse" } }] });
     return new Response("ok");
   });
@@ -201,6 +209,149 @@ describe("firewall", () => {
     expect((await post("forged")).status).toBe(403);
     expect((await post(signed, { ...SECRETS, TWILIO_AUTH_TOKEN: "" })).status).toBe(503);
     expect(await (await post(signed)).text()).toContain("<Message>from grok</Message>");
+  });
+});
+
+const ALL: AgentSecrets = {
+  ...SECRETS,
+  OPENAI_API_KEY: "test-openai",
+  GEMINI_API_KEY: "test-gemini",
+  DEEPSEEK_API_KEY: "test-deepseek",
+  META_API_KEY: "test-meta",
+};
+async function sms(from: string, to: string, body: string, secrets: AgentSecrets) {
+  const params = { Body: body, From: from, To: to };
+  const url = "https://agent.test/sms";
+  const hmac = createHmac("sha1", "test-twilio").update(url);
+  for (const key of Object.keys(params).sort()) hmac.update(key + params[key as keyof typeof params]);
+  const ctx = createExecutionContextStub();
+  const response = await worker.fetch(
+    new Request(url, {
+      method: "POST",
+      headers: { "X-Twilio-Signature": hmac.digest("base64") },
+      body: new URLSearchParams(params),
+    }),
+    { ...proxy.env, ...secrets },
+    ctx,
+  );
+  await ctx.settled();
+  return response.text();
+}
+
+const answers = (name: string) => calls.filter((call) => call.url.includes(name));
+
+describe("more models", () => {
+  it("talks to each provider in its own format, with the right key", async () => {
+    await text(OWNER, CODE, ALL);
+    for (const [brain, host, reply] of [
+      ["gpt", "api.openai.com", "from gpt"],
+      ["gemini", "generativelanguage", "from gemini"],
+      ["deepseek", "api.deepseek.com", "from deepseek"],
+      ["muse", "api.meta.ai", "from muse"],
+    ]) {
+      expect(await text(OWNER, `/brain ${brain}`, ALL)).toMatch(/^Now using/);
+      expect(await text(STRANGER, "hi", ALL)).toBe(reply);
+      const call = answers(host).at(-1)!;
+      expect(call.headers.get("Authorization")).toMatch(/^Bearer test-/);
+      expect(call.body.messages[0].role).toBe("system");
+    }
+    expect(answers("api.openai.com")[0].body).toMatchObject({ model: "gpt-6.3-astra", max_completion_tokens: 2000 });
+    expect(answers("api.deepseek.com")[0].body.model).toBe("deepseek-flash");
+  });
+
+  it("changes a model name by text, and only for known models", async () => {
+    await text(OWNER, CODE, ALL);
+    expect(await text(OWNER, "/model deepseek deepseek-v4-pro", ALL)).toContain("now uses deepseek-v4-pro");
+    await text(OWNER, "/brain deepseek", ALL);
+    await text(STRANGER, "hi", ALL);
+    expect(answers("api.deepseek.com").at(-1)!.body.model).toBe("deepseek-v4-pro");
+    expect(await text(OWNER, "/model deepseek reset", ALL)).toContain("built-in");
+    expect(await text(OWNER, "/model claude x", ALL)).toContain("Use /model");
+    expect(await text(OWNER, "/model deepseek ab c", ALL)).toContain("now uses ab");
+    expect(await text(OWNER, "/model deepseek ../../x?", ALL)).toContain("doesn't look");
+  });
+
+  it("won't switch to a model with no key", async () => {
+    await text(OWNER, CODE);
+    expect(await text(OWNER, "/brain deepseek")).toContain("isn't connected");
+  });
+});
+
+describe("auto governor", () => {
+  const auto = async () => {
+    await text(OWNER, CODE, ALL);
+    await text(OWNER, "/brain auto", ALL);
+  };
+  it("sends easy messages to the cheapest model and hard ones to the strongest", async () => {
+    await auto();
+    expect(await text(STRANGER, "hi", ALL)).toBe("from claude"); // Haiku, through the Anthropic key
+    expect(calls.at(-1)?.body.model).toBe("claude-haiku-5-5");
+    expect(calls.at(-1)?.body.betas).toBeUndefined();
+    await text(STRANGER, "Please explain how a mortgage works", ALL);
+    expect(calls.at(-1)?.body.model).toBe("claude-opus-5-6");
+    expect(calls.at(-1)?.body.tools).toBeUndefined();
+  });
+
+  it("prefers the owner's own model for easy messages, and falls back without Claude", async () => {
+    const frozen = { ...ALL, FROZEN_AI_URL: "https://frozen.test/v1", FROZEN_AI_KEY: "k" };
+    await auto();
+    expect(await text(STRANGER, "hi", frozen)).toBe("from frozen");
+    const noClaude = { ...ALL, ANTHROPIC_API_KEY: "" };
+    expect(await text(STRANGER, "Please explain how a mortgage works", noClaude)).toBe("from gpt");
+  });
+
+  it("never lets a stranger trigger a web search, even on the private line's number", async () => {
+    const lines: AgentSecrets = { ...ALL, ASSISTANT_PHONE_NUMBER: "+15555550222", TWILIO_ACCOUNT_SID: "ACtest" };
+    await auto();
+    await sms(STRANGER, "+15555550111", "what's the weather today", lines);
+    await sms(STRANGER, "+15555550222", "what's the weather today", lines);
+    await sms(OWNER, "+15555550111", "what's the weather today", lines); // owner, but on the public line
+    expect(answers("anthropic").length).toBeGreaterThan(0);
+    expect(JSON.stringify(calls)).not.toContain("web_search");
+  });
+});
+
+describe("two lines", () => {
+  const PUBLIC_NUMBER = "+15555550111";
+  const PRIVATE_NUMBER = "+15555550222";
+  const secrets: AgentSecrets = { ...ALL, TWILIO_ACCOUNT_SID: "ACtest", ASSISTANT_PHONE_NUMBER: PRIVATE_NUMBER };
+  it("answers the owner on the private line as an assistant, and nobody else", async () => {
+    expect(await sms(OWNER, PRIVATE_NUMBER, "hi", secrets)).toContain("<Message>");
+    expect(calls.at(-1)?.body.system ?? calls.at(-1)?.body.messages[0].content).toContain("personal AI assistant");
+    const before = calls.length;
+    expect(await sms(STRANGER, PRIVATE_NUMBER, "hi", secrets)).not.toContain("<Message>");
+    expect(calls).toHaveLength(before);
+    expect(await everythingStored()).not.toContain(STRANGER);
+  });
+
+  it("keeps the public line as the firewall and sales agent", async () => {
+    await sms(STRANGER, PUBLIC_NUMBER, "hi", secrets);
+    expect(JSON.stringify(calls.at(-1)?.body)).toContain("Protect the owner");
+    expect(JSON.stringify(calls.at(-1)?.body)).not.toContain("personal AI assistant");
+  });
+
+  it("searches the web for the owner, then sends the answer as a separate text", async () => {
+    await text(OWNER, CODE, secrets);
+    await text(OWNER, "/brain auto", secrets);
+    const reply = await sms(OWNER, PRIVATE_NUMBER, "what's the weather today", secrets);
+    expect(reply).not.toContain("<Message>"); // Twilio gets nothing back, the answer follows
+    const search = answers("anthropic").at(-1)!;
+    expect(search.body.tools).toEqual([{ type: "web_search_20260318", name: "web_search", max_uses: 2 }]);
+    const sent = answers("api.twilio.com").at(-1)!;
+    expect(sent.headers.get("Authorization")).toBe(`Basic ${btoa("ACtest:test-twilio")}`);
+    expect(sent.body).toContain("To=%2B15555550199");
+    expect(sent.body).toContain("From=%2B15555550222");
+  });
+
+  it("stops searching at its daily limit but still answers", async () => {
+    const limited = { ...secrets, DAILY_SEARCH_LIMIT: "1" };
+    await text(OWNER, CODE, limited);
+    await text(OWNER, "/brain auto", limited);
+    await text(OWNER, "weather today", limited);
+    await text(OWNER, "news today", limited);
+    const searches = answers("anthropic").filter((call) => call.body.tools);
+    expect(searches).toHaveLength(1);
+    expect(answers("anthropic").at(-1)?.body.tools).toBeUndefined();
   });
 });
 

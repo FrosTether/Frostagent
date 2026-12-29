@@ -1,7 +1,7 @@
 export type Direction = "in" | "out";
 /** "admin" messages are the owner's commands. They are never sent to a model. */
 export type Source = "twilio" | "console" | "facebook" | "admin";
-export type Brain = "grok" | "claude" | "muse" | "frozen";
+export type Brain = "auto" | "grok" | "claude" | "haiku" | "openai" | "gemini" | "deepseek" | "muse" | "frozen";
 
 export type Thread = {
   phone: string;
@@ -25,6 +25,9 @@ export type AgentSecrets = {
   PUBLIC_URL?: string;
   XAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
+  OPENAI_API_KEY?: string;
+  GEMINI_API_KEY?: string;
+  DEEPSEEK_API_KEY?: string;
   /** Meta Model API key, for Muse. */
   META_API_KEY?: string;
   /** OpenAI-style base URL of your Frozen AI server, ending in /v1. */
@@ -39,7 +42,11 @@ export type AgentSecrets = {
   DAILY_AI_LIMIT?: string;
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
+  /** The public number: strangers texting here get the firewall and sales agent. */
   TWILIO_PHONE_NUMBER?: string;
+  /** Your private number: only OWNER_PHONES get answers, as a personal assistant with web search. */
+  ASSISTANT_PHONE_NUMBER?: string;
+  DAILY_SEARCH_LIMIT?: string;
   /** Facebook app secret. Signs every Messenger webhook. */
   FB_APP_SECRET?: string;
   /** Page access token. Lets the agent reply as the Page. */

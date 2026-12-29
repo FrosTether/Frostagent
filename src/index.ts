@@ -3,10 +3,13 @@ import {
   containsCode,
   currentBrain,
   dailyLimit,
+  isOwner,
   runCommand,
+  searchLimit,
   tryUnlock,
 } from "./admin";
 import {
+  assistantPrompt,
   BUSY_TEXT,
   DENIED_TEXT,
   facebookIntro,
@@ -16,7 +19,7 @@ import {
   stopText,
   systemPrompt,
 } from "./agent";
-import { askBrain, sha256Hex } from "./brains";
+import { askBrain, brainReady, needsSearch, routeAuto, sha256Hex, type Model } from "./brains";
 import {
   type FacebookMessage,
   facebookMessages,
@@ -30,6 +33,7 @@ import {
   formParams,
   isValidTwilioSignature,
   normalizePhone,
+  sendSms,
   signedUrl,
   twimlEmpty,
   twimlMessage,
@@ -40,6 +44,7 @@ import { consolePage } from "./ui";
 type Env = Cloudflare.Env & AgentSecrets;
 
 const HOURLY_TEXTS = 30; // per phone
+type Line = "public" | "assistant";
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -66,6 +71,7 @@ export default {
           ...(await adminStatus(store, env)),
           twilio: Boolean(env.TWILIO_AUTH_TOKEN && env.TWILIO_PHONE_NUMBER),
           facebook: facebookReady(env) && Boolean(env.META_API_KEY),
+          assistantLine: Boolean(env.ASSISTANT_PHONE_NUMBER),
         });
       }
       if (request.method === "GET" && url.pathname === "/api/threads") {
@@ -109,7 +115,7 @@ export default {
         return json({ reply });
       }
       if (request.method === "POST" && url.pathname === "/sms") {
-        return handleTwilio(request, env, store, agentName);
+        return handleTwilio(request, env, ctx, store, agentName);
       }
       if (request.method === "GET" && url.pathname === "/facebook") {
         return verifyFacebook(url, env);
@@ -129,6 +135,7 @@ export default {
 async function handleTwilio(
   request: Request,
   env: Env,
+  ctx: ExecutionContext,
   store: Store,
   agentName: string,
 ): Promise<Response> {
@@ -151,14 +158,40 @@ async function handleTwilio(
     return twiml(twimlEmpty());
   }
 
-  const result = await handleInbound({
-    store,
-    env,
-    agentName,
-    phone,
-    body,
-    source: "twilio",
-  });
+  // Two numbers, two jobs. The private one answers only the owner, so strangers can't spend on it.
+  const ours = normalizePhone(params.To ?? "");
+  const assistantNumber = normalizePhone(env.ASSISTANT_PHONE_NUMBER ?? "");
+  const line: Line = assistantNumber && ours === assistantNumber ? "assistant" : "public";
+  if (line === "assistant" && !isOwner(env, phone)) return twiml(twimlEmpty());
+
+  // A web search outlasts Twilio's 15 seconds, so the answer goes out as a separate text.
+  const background =
+    line === "assistant" &&
+    needsSearch(body) &&
+    Boolean(env.TWILIO_ACCOUNT_SID) &&
+    brainReady("claude", env);
+  const run = handleInbound({ store, env, agentName, phone, body, source: "twilio", line, patient: background });
+  if (background) {
+    ctx.waitUntil(
+      run
+        .then(async ({ reply }) => {
+          if (!reply) return;
+          await sendSms({
+            accountSid: env.TWILIO_ACCOUNT_SID ?? "",
+            authToken: env.TWILIO_AUTH_TOKEN ?? "",
+            from: params.To ?? "",
+            to: params.From ?? "",
+            body: reply,
+          });
+        })
+        .catch((error) => {
+          const detail = error instanceof Error ? error.message : "unexpected error";
+          console.error(JSON.stringify({ event: "background_reply_failed", message: detail }));
+        }),
+    );
+    return twiml(twimlEmpty());
+  }
+  const result = await run;
 
   if (!result.reply) return twiml(twimlEmpty());
   return twiml(twimlMessage(result.reply));
@@ -232,8 +265,11 @@ async function handleInbound(input: {
   phone: string;
   body: string;
   source: Source;
+  line?: Line;
+  /** True when the answer can take a while because nobody is waiting on the line. */
+  patient?: boolean;
 }): Promise<{ reply: string | null; optedOut: boolean }> {
-  const { store, env, agentName, phone, body, source } = input;
+  const { store, env, agentName, phone, body, source, line = "public", patient = false } = input;
   if (await store.isBlocked(phone)) return { reply: null, optedOut: false };
 
   const isCode = containsCode(env, phone, body);
@@ -290,7 +326,7 @@ async function handleInbound(input: {
     return { reply: null, optedOut: true };
   }
 
-  const reply = await answer({ store, env, agentName, phone, body, source });
+  const reply = await answer({ store, env, agentName, phone, body, source, line, patient });
   await store.addMessage({ phone, direction: "out", body: reply, source });
   return { reply, optedOut: false };
 }
@@ -302,9 +338,24 @@ async function answer(input: {
   phone: string;
   body: string;
   source: Source;
+  line: Line;
+  patient: boolean;
 }): Promise<string> {
-  const { store, env, agentName, phone, body, source } = input;
+  const { store, env, agentName, phone, body, source, line, patient } = input;
   const facebook = source === "facebook";
+  const canSearch = line === "assistant" || source === "console";
+  const setting = facebook ? "muse" : await currentBrain(store);
+  let brain: Model | null;
+  let search = false;
+  if (setting === "auto") {
+    const route = routeAuto(env, body, canSearch);
+    brain = route?.brain ?? null;
+    search = route?.search ?? false;
+  } else {
+    brain = setting;
+    search = canSearch && setting === "claude" && needsSearch(body);
+  }
+  if (!brain) return BUSY_TEXT;
   if (!(await store.claimAiCall(dailyLimit(env)))) {
     console.warn(JSON.stringify({ event: "daily_ai_limit_reached" }));
     return BUSY_TEXT;
@@ -312,10 +363,20 @@ async function answer(input: {
   const history = (await store.listMessages(phone)).slice(0, -1);
   const salesInfo =
     (await store.getSetting("sales")) === "on" ? await store.getSetting("sales_info") : null;
-  const result = await askBrain(facebook ? "muse" : await currentBrain(store), {
+  // Searches cost the most, so they have their own, smaller daily limit.
+  if (search && !(await store.claimAiCall(searchLimit(env), `search:${new Date().toISOString().slice(0, 10)}`))) {
+    search = false;
+  }
+  const result = await askBrain(brain, {
     env,
     phone,
-    system: systemPrompt(agentName, salesInfo ?? "", facebook ? "Facebook Messenger" : "SMS"),
+    model: (await store.getSetting(`model:${brain}`)) || undefined,
+    search,
+    timeoutMs: search ? (source === "console" ? 60_000 : patient ? 25_000 : 12_000) : undefined,
+    system:
+      line === "assistant"
+        ? assistantPrompt(agentName)
+        : systemPrompt(agentName, salesInfo ?? "", facebook ? "Facebook Messenger" : "SMS"),
     history: history.filter((message) => message.source !== "admin"),
     inbound: body,
   });

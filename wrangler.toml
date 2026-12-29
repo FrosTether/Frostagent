@@ -13,6 +13,8 @@ PUBLIC_URL = "https://frostagent.voluntaryistj.workers.dev"
 APPS = "CookAIe=https://cook.finux.tech/, LibreTY=https://libregpt.finux.tech/, Frozen AI guide=https://ai.finux.tech/, Finux=https://finux.tech/"
 # Most AI replies per day (UTC), across everyone, so a flood can't run up the bill.
 DAILY_AI_LIMIT = "300"
+# Most web searches per day (UTC). Each costs about a cent.
+DAILY_SEARCH_LIMIT = "30"
 
 [[d1_databases]]
 binding = "DB"

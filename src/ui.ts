@@ -178,7 +178,7 @@ export function consolePage(agentName: string): string {
         status.blocked.length ? "Blocked: " + status.blocked.join(", ") : "Nobody is blocked.";
     }
 
-    const labels = { grok: "Grok", claude: "Claude", muse: "Muse", frozen: "Frozen AI" };
+    const labels = { auto: "Auto", grok: "Grok", claude: "Claude", haiku: "Haiku", openai: "GPT", gemini: "Gemini", deepseek: "DeepSeek", muse: "Muse", frozen: "Frozen AI" };
     let savedSalesInfo = "";
 
     async function command(text) {

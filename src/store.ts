@@ -280,14 +280,14 @@ export class Store {
   }
 
   /** Counts one AI call. Returns false, without counting, once the day's limit is reached. */
-  async claimAiCall(limit: number): Promise<boolean> {
+  async claimAiCall(limit: number, day = today()): Promise<boolean> {
     const row = await this.db
       .prepare(
         `INSERT INTO ai_usage (day, calls) VALUES (?, 1)
          ON CONFLICT(day) DO UPDATE SET calls = calls + 1 WHERE calls < ?
          RETURNING calls`,
       )
-      .bind(today(), limit)
+      .bind(day, limit)
       .first<{ calls: number }>();
     return row !== null;
   }
