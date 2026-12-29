@@ -1,5 +1,7 @@
 export type Direction = "in" | "out";
-export type Source = "twilio" | "console";
+/** "admin" messages are the owner's commands. They are never sent to a model. */
+export type Source = "twilio" | "console" | "admin";
+export type Brain = "grok" | "claude" | "frozen";
 
 export type Thread = {
   phone: string;
@@ -22,6 +24,17 @@ export type AgentSecrets = {
   AGENT_NAME?: string;
   PUBLIC_URL?: string;
   XAI_API_KEY?: string;
+  ANTHROPIC_API_KEY?: string;
+  /** OpenAI-style base URL of your Frozen AI server, ending in /v1. */
+  FROZEN_AI_URL?: string;
+  FROZEN_AI_KEY?: string;
+  FROZEN_AI_MODEL?: string;
+  /** Digits only. Keep it a secret: never in code, never in wrangler.toml. */
+  ADMIN_CODE?: string;
+  /** Comma-separated phones allowed to use the admin code. */
+  OWNER_PHONES?: string;
+  APPS?: string;
+  DAILY_AI_LIMIT?: string;
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
   TWILIO_PHONE_NUMBER?: string;

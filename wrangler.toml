@@ -8,6 +8,10 @@ workers_dev = true
 [vars]
 AGENT_NAME = "Frostagent"
 PUBLIC_URL = ""
+# Sites the /apps command checks, as Name=https://url pairs.
+APPS = "CookAIe=https://cook.finux.tech/, LibreTY=https://libregpt.finux.tech/, Frozen AI guide=https://ai.finux.tech/, Finux=https://finux.tech/"
+# Most AI replies per day (UTC), across everyone, so a flood can't run up the bill.
+DAILY_AI_LIMIT = "300"
 
 [[d1_databases]]
 binding = "DB"

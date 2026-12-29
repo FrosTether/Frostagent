@@ -1,9 +1,21 @@
 import {
-  generateReply,
+  adminStatus,
+  containsCode,
+  currentBrain,
+  dailyLimit,
+  runCommand,
+  tryUnlock,
+} from "./admin";
+import {
+  BUSY_TEXT,
+  DENIED_TEXT,
   helpText,
+  SLOW_DOWN_TEXT,
   startText,
   stopText,
+  systemPrompt,
 } from "./agent";
+import { askBrain, sha256Hex } from "./brains";
 import { Store } from "./store";
 import {
   commandOf,
@@ -18,6 +30,8 @@ import type { AgentSecrets, Source } from "./types";
 import { consolePage } from "./ui";
 
 type Env = Cloudflare.Env & AgentSecrets;
+
+const HOURLY_TEXTS = 30; // per phone
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -37,21 +51,21 @@ export default {
         return new Response(null, { status: 204 });
       }
       if (request.method === "GET" && url.pathname === "/api/status") {
-        const denied = requireConsole(request, env);
+        const denied = await requireConsole(request, env);
         if (denied) return denied;
         return json({
           agent: agentName,
-          ai: Boolean(env.XAI_API_KEY),
+          ...(await adminStatus(store, env)),
           twilio: Boolean(env.TWILIO_AUTH_TOKEN && env.TWILIO_PHONE_NUMBER),
         });
       }
       if (request.method === "GET" && url.pathname === "/api/threads") {
-        const denied = requireConsole(request, env);
+        const denied = await requireConsole(request, env);
         if (denied) return denied;
         return json({ threads: await store.listThreads() });
       }
       if (request.method === "GET" && url.pathname.startsWith("/api/threads/")) {
-        const denied = requireConsole(request, env);
+        const denied = await requireConsole(request, env);
         if (denied) return denied;
         const phone = normalizePhone(decodeURIComponent(url.pathname.slice("/api/threads/".length)));
         if (!phone) return json({ error: "Phone number is required." }, 400);
@@ -61,7 +75,7 @@ export default {
         });
       }
       if (request.method === "POST" && url.pathname === "/api/inbound") {
-        const denied = requireConsole(request, env);
+        const denied = await requireConsole(request, env);
         if (denied) return denied;
         const payload = (await request.json()) as { phone?: string; body?: string };
         const phone = normalizePhone(payload.phone ?? "");
@@ -76,6 +90,13 @@ export default {
           source: "console",
         });
         return json(result);
+      }
+      if (request.method === "POST" && url.pathname === "/api/admin") {
+        const denied = await requireConsole(request, env);
+        if (denied) return denied;
+        const payload = (await request.json()) as { command?: string };
+        const reply = await runCommand(store, env, "console", payload.command ?? "");
+        return json({ reply });
       }
       if (request.method === "POST" && url.pathname === "/sms") {
         return handleTwilio(request, env, store, agentName);
@@ -98,15 +119,15 @@ async function handleTwilio(
   const form = await request.formData();
   const params = formParams(form);
 
-  if (env.TWILIO_AUTH_TOKEN) {
-    const valid = isValidTwilioSignature({
-      authToken: env.TWILIO_AUTH_TOKEN,
-      signature: request.headers.get("X-Twilio-Signature") ?? "",
-      url: signedUrl(request, env.PUBLIC_URL),
-      params,
-    });
-    if (!valid) return new Response("Forbidden", { status: 403 });
-  }
+  // Without the token a forged text can't be told from a real one, so refuse them all.
+  if (!env.TWILIO_AUTH_TOKEN) return new Response("Twilio is not configured", { status: 503 });
+  const valid = isValidTwilioSignature({
+    authToken: env.TWILIO_AUTH_TOKEN,
+    signature: request.headers.get("X-Twilio-Signature") ?? "",
+    url: signedUrl(request, env.PUBLIC_URL),
+    params,
+  });
+  if (!valid) return new Response("Forbidden", { status: 403 });
 
   const phone = normalizePhone(params.From ?? "");
   const body = (params.Body ?? "").trim();
@@ -136,7 +157,16 @@ async function handleInbound(input: {
   source: Source;
 }): Promise<{ reply: string | null; optedOut: boolean }> {
   const { store, env, agentName, phone, body, source } = input;
-  await store.addMessage({ phone, direction: "in", body, source });
+  if (await store.isBlocked(phone)) return { reply: null, optedOut: false };
+
+  const isCode = containsCode(env, phone, body);
+  const isCommand = !isCode && body.startsWith("/") && (await store.isAdmin(phone));
+  await store.addMessage({
+    phone,
+    direction: "in",
+    body: isCode ? "/••••" : body,
+    source: isCode || isCommand ? "admin" : source,
+  });
 
   const command = commandOf(body);
   if (command === "stop") {
@@ -158,28 +188,69 @@ async function handleInbound(input: {
     return { reply, optedOut: Boolean(thread?.optedOut) };
   }
 
+  if (isCommand) {
+    const reply = await runCommand(store, env, phone, body);
+    await store.addMessage({ phone, direction: "out", body: reply, source: "admin" });
+    return { reply, optedOut: false };
+  }
+
+  const recent = await store.countInbound(phone, new Date(Date.now() - 3_600_000).toISOString());
+  if (recent > HOURLY_TEXTS) {
+    // Say so once, then stay quiet so a flood costs nothing.
+    if (recent > HOURLY_TEXTS + 1) return { reply: null, optedOut: false };
+    await store.addMessage({ phone, direction: "out", body: SLOW_DOWN_TEXT, source });
+    return { reply: SLOW_DOWN_TEXT, optedOut: false };
+  }
+
+  if (isCode) {
+    const reply = (await tryUnlock(store, env, phone, body)) ?? DENIED_TEXT;
+    await store.addMessage({ phone, direction: "out", body: reply, source: "admin" });
+    return { reply, optedOut: false };
+  }
+
   const thread = await store.getThread(phone);
   if (thread?.optedOut) {
     return { reply: null, optedOut: true };
   }
 
-  const history = await store.listMessages(phone);
-  const generated = await generateReply({
-    apiKey: env.XAI_API_KEY,
-    agentName,
-    history: history.slice(0, -1),
-    inbound: body,
-  });
-  const reply = generated.ok ? generated.text : generated.error;
+  const reply = await answer({ store, env, agentName, phone, body });
   await store.addMessage({ phone, direction: "out", body: reply, source });
   return { reply, optedOut: false };
 }
 
-function requireConsole(request: Request, env: Env): Response | null {
+async function answer(input: {
+  store: Store;
+  env: Env;
+  agentName: string;
+  phone: string;
+  body: string;
+}): Promise<string> {
+  const { store, env, agentName, phone, body } = input;
+  if (!(await store.claimAiCall(dailyLimit(env)))) {
+    console.warn(JSON.stringify({ event: "daily_ai_limit_reached" }));
+    return BUSY_TEXT;
+  }
+  const history = (await store.listMessages(phone)).slice(0, -1);
+  const salesInfo =
+    (await store.getSetting("sales")) === "on" ? await store.getSetting("sales_info") : null;
+  const result = await askBrain(await currentBrain(store), {
+    env,
+    phone,
+    system: systemPrompt(agentName, salesInfo ?? ""),
+    history: history.filter((message) => message.source !== "admin"),
+    inbound: body,
+  });
+  if (result.ok) return result.text;
+  console.error(JSON.stringify({ event: "brain_failed", message: result.error }));
+  return BUSY_TEXT;
+}
+
+async function requireConsole(request: Request, env: Env): Promise<Response | null> {
   const token = env.CONSOLE_TOKEN?.trim();
-  if (!token) return null;
+  // No token set means nobody gets in, because these routes expose private texts.
+  if (!token) return json({ error: "Set CONSOLE_TOKEN to use the console." }, 503);
   const header = request.headers.get("Authorization") ?? "";
-  if (header === `Bearer ${token}`) return null;
+  if ((await sha256Hex(header)) === (await sha256Hex(`Bearer ${token}`))) return null;
   return json({ error: "Console token required." }, 401);
 }
 

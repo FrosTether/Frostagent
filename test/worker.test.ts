@@ -1,0 +1,221 @@
+import { createHmac } from "node:crypto";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { getPlatformProxy } from "wrangler";
+import worker from "../src/index";
+import type { AgentSecrets } from "../src/types";
+
+// Made-up values. Real codes, keys and phone numbers never go in this repo.
+const OWNER = "+15555550199";
+const STRANGER = "+15555550100";
+const CODE = "/424242424";
+const SECRETS: AgentSecrets = {
+  XAI_API_KEY: "test-xai",
+  ANTHROPIC_API_KEY: "test-claude",
+  CONSOLE_TOKEN: "test-console",
+  TWILIO_AUTH_TOKEN: "test-twilio",
+  ADMIN_CODE: "424242424",
+  OWNER_PHONES: OWNER,
+};
+
+let proxy: Awaited<ReturnType<typeof getPlatformProxy<Cloudflare.Env>>>;
+let calls: Array<{ url: string; body: any; headers: Headers }>;
+
+beforeAll(async () => {
+  proxy = await getPlatformProxy<Cloudflare.Env>({ persist: false });
+});
+afterAll(() => proxy.dispose());
+
+beforeEach(async () => {
+  const { results } = await proxy.env.DB.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite%'",
+  ).all<{ name: string }>();
+  for (const { name } of results) await proxy.env.DB.prepare(`DROP TABLE ${name}`).run();
+
+  calls = [];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    calls.push({ url, body, headers: new Headers(init?.headers) });
+    if (url.includes("api.anthropic.com")) {
+      return Response.json({
+        id: "msg_test",
+        type: "message",
+        role: "assistant",
+        model: body.model,
+        content: [{ type: "text", text: "from claude" }],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 1, output_tokens: 1 },
+      });
+    }
+    if (url.includes("frozen.test")) return Response.json({ choices: [{ message: { content: "from frozen" } }] });
+    if (url.includes("api.x.ai")) return Response.json({ choices: [{ message: { content: "from grok" } }] });
+    return new Response("ok");
+  });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+function send(path: string, init: RequestInit = {}, secrets: AgentSecrets = SECRETS) {
+  return worker.fetch(new Request(`https://agent.test${path}`, init), { ...proxy.env, ...secrets });
+}
+async function text(phone: string, body: string, secrets: AgentSecrets = SECRETS): Promise<string | null> {
+  const response = await send(
+    "/api/inbound",
+    {
+      method: "POST",
+      headers: { Authorization: "Bearer test-console" },
+      body: JSON.stringify({ phone, body }),
+    },
+    secrets,
+  );
+  return ((await response.json()) as { reply: string | null }).reply;
+}
+async function everythingStored(): Promise<string> {
+  const { results } = await proxy.env.DB.prepare("SELECT * FROM messages").all();
+  return JSON.stringify(results);
+}
+
+describe("brain switch", () => {
+  it("starts on Grok and moves to Claude when the owner sends the code", async () => {
+    expect(await text(STRANGER, "hi")).toBe("from grok");
+    expect(await text(OWNER, CODE)).toContain("Now using Claude");
+    expect(await text(STRANGER, "hi again")).toBe("from claude");
+    const claude = calls.find((call) => call.url.includes("anthropic"));
+    expect(claude?.body).toMatchObject({ model: "claude-opus-5-6", output_config: { effort: "low" } });
+    expect(claude?.body.messages[0]).toEqual({ role: "user", content: "hi" });
+  });
+
+  it("prefers the owner's own model, with the rules in the message and a vault per phone", async () => {
+    const secrets = { ...SECRETS, FROZEN_AI_URL: "https://frozen.test/v1", FROZEN_AI_KEY: "test-frozen" };
+    expect(await text(OWNER, CODE, secrets)).toContain("Now using Frozen AI");
+    expect(await text(STRANGER, "remember: something", secrets)).toBe("from frozen");
+    await text("+15555550101", "hi", secrets);
+    const [first, second] = calls.filter((call) => call.url.includes("frozen.test"));
+    expect(first.url).toBe("https://frozen.test/v1/chat/completions");
+    expect(first.body.messages).toHaveLength(1);
+    expect(first.body.messages[0].content).toMatch(/^You are Frostagent[\s\S]*Protect the owner[\s\S]*remember: something$/);
+    expect(first.headers.get("X-Frozen-User")).not.toBe(second.headers.get("X-Frozen-User"));
+    expect(first.headers.get("X-Frozen-User")).not.toContain("5555550100");
+  });
+
+  it("stays on Grok and says so when nothing else is connected", async () => {
+    const reply = await text(OWNER, CODE, { ...SECRETS, ANTHROPIC_API_KEY: "" });
+    expect(reply).toContain("Still on Grok");
+  });
+
+  it("keeps provider errors out of the text", async () => {
+    vi.stubGlobal("fetch", async () => new Response("secret detail", { status: 500 }));
+    expect(await text(STRANGER, "hi")).toBe("Sorry, I can't answer right now. Please try again in a few minutes.");
+  });
+});
+
+describe("admin code", () => {
+  it("refuses the right code from any other phone", async () => {
+    expect(await text(STRANGER, CODE)).toBe("Sorry, I can't help with that by text.");
+    expect(await text(STRANGER, "/block +15555550123")).toBe("from grok");
+    expect(await text(STRANGER, "hi")).toBe("from grok");
+  });
+
+  it("locks out after five wrong codes, even for the right one", async () => {
+    for (let i = 0; i < 5; i++) expect(await text(OWNER, `/11111111${i}`)).toContain("can't help");
+    expect(await text(OWNER, CODE)).toContain("can't help");
+  });
+
+  it("never stores the code or sends it to a model", async () => {
+    await text(OWNER, CODE);
+    await text(OWNER, `${CODE} please`);
+    await text(OWNER, "my code is 424-242-424");
+    await text(STRANGER, CODE);
+    await text(OWNER, "hello");
+    expect(await everythingStored()).not.toMatch(/424242424|424-242-424/);
+    expect(JSON.stringify(calls)).not.toMatch(/424242424|424-242-424/);
+  });
+
+  it("expires after 15 minutes and on /lock", async () => {
+    await text(OWNER, CODE);
+    expect(await text(OWNER, "/status")).toContain("Brain: Claude");
+    vi.useFakeTimers({ now: Date.now() + 16 * 60_000, toFake: ["Date"] });
+    expect(await text(OWNER, "/status")).toBe("from claude");
+    await text(OWNER, CODE);
+    expect(await text(OWNER, "/lock")).toBe("Admin is locked.");
+    expect(await text(OWNER, "/status")).toBe("from claude");
+  });
+
+  it("does nothing when no code is configured", async () => {
+    expect(await text(OWNER, "/0000", { ...SECRETS, ADMIN_CODE: "" })).toContain("can't help");
+  });
+});
+
+describe("firewall", () => {
+  it("ignores blocked phones", async () => {
+    await text(OWNER, CODE);
+    expect(await text(OWNER, `/block ${STRANGER}`)).toBe(`${STRANGER} is blocked.`);
+    expect(await text(STRANGER, "hi")).toBeNull();
+    await text(OWNER, `/unblock ${STRANGER}`);
+    expect(await text(STRANGER, "hi")).toBe("from claude");
+  });
+
+  it("warns once after 30 texts an hour, then goes quiet without calling a model", async () => {
+    for (let i = 0; i < 30; i++) await text(STRANGER, "spam");
+    expect(await text(STRANGER, "spam")).toContain("Please wait");
+    expect(await text(STRANGER, "spam")).toBeNull();
+    expect(calls).toHaveLength(30);
+    expect(await text(STRANGER, "STOP")).toContain("opted out");
+  });
+
+  it("stops calling models at the daily limit", async () => {
+    const secrets = { ...SECRETS, DAILY_AI_LIMIT: "2" };
+    await text(STRANGER, "1", secrets);
+    await text("+15555550101", "2", secrets);
+    expect(await text("+15555550102", "3", secrets)).toContain("can't answer right now");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("keeps the console locked without the token, or when none is set", async () => {
+    for (const path of ["/api/status", "/api/threads", `/api/threads/${STRANGER}`]) {
+      expect((await send(path)).status).toBe(401);
+      expect((await send(path, {}, { ...SECRETS, CONSOLE_TOKEN: "" })).status).toBe(503);
+    }
+    const command = { method: "POST", body: JSON.stringify({ command: "/status" }) };
+    expect((await send("/api/admin", command)).status).toBe(401);
+  });
+
+  it("accepts only texts signed by Twilio", async () => {
+    const params = { Body: "hi", From: STRANGER };
+    const url = "https://agent.test/sms";
+    const signed = createHmac("sha1", "test-twilio").update(`${url}Bodyhi`).update(`From${STRANGER}`).digest("base64");
+    const post = (signature: string, secrets = SECRETS) =>
+      send(
+        "/sms",
+        { method: "POST", headers: { "X-Twilio-Signature": signature }, body: new URLSearchParams(params) },
+        secrets,
+      );
+    expect((await post("forged")).status).toBe(403);
+    expect((await post(signed, { ...SECRETS, TWILIO_AUTH_TOKEN: "" })).status).toBe(503);
+    expect(await (await post(signed)).text()).toContain("<Message>from grok</Message>");
+  });
+});
+
+describe("sales and apps", () => {
+  it("pitches only with saved facts, and only while sales is on", async () => {
+    await text(OWNER, CODE);
+    expect(await text(OWNER, "/sales on")).toContain("Add what you sell first");
+    await text(OWNER, "/sales info CookAIe is a kitchen app.");
+    await text(STRANGER, "hi");
+    expect(calls.at(-1)?.body.system).not.toContain("CookAIe");
+    await text(OWNER, "/sales on");
+    await text(STRANGER, "hi");
+    expect(calls.at(-1)?.body.system).toContain("CookAIe is a kitchen app.");
+  });
+
+  it("reports which apps answer", async () => {
+    const response = await send("/api/admin", {
+      method: "POST",
+      headers: { Authorization: "Bearer test-console" },
+      body: JSON.stringify({ command: "/apps" }),
+    });
+    expect(((await response.json()) as { reply: string }).reply).toContain("CookAIe: up");
+  });
+});

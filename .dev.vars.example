@@ -1,7 +1,15 @@
 # Copy to .dev.vars for local wrangler dev. Never commit real secrets.
+# Brains: any you leave empty stay off.
 XAI_API_KEY=
+ANTHROPIC_API_KEY=
+# Your own model, from `frozen serve`. The URL ends in /v1.
+FROZEN_AI_URL=
+FROZEN_AI_KEY=
+# Admin by text needs both: a code of 6+ digits, and your phone(s), comma-separated.
+ADMIN_CODE=
+OWNER_PHONES=
 TWILIO_ACCOUNT_SID=
 TWILIO_AUTH_TOKEN=
 TWILIO_PHONE_NUMBER=
-# Optional. When set, the console and send APIs require this bearer token.
+# Required. The console stays locked until this is set.
 CONSOLE_TOKEN=

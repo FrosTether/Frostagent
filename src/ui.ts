@@ -47,14 +47,28 @@ export function consolePage(agentName: string): string {
     input, textarea { background: #101814; color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
     textarea { resize: none; min-height: 46px; }
     button.send { background: var(--accent); color: #0b1511; border: 0; border-radius: 10px; padding: 0 16px; cursor: pointer; font-weight: 650; }
+    .panel { padding: 12px 18px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+    .panel .row { display: flex; gap: 6px; flex-wrap: wrap; }
+    .panel button { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; font-size: 13px; }
+    .panel button.on { border-color: var(--accent); color: var(--accent); }
+    .panel button:disabled { opacity: 0.45; cursor: default; }
+    .panel input, .panel textarea { width: 100%; padding: 8px 10px; font-size: 13px; }
+    .panel output { font-size: 12px; color: var(--muted); }
+    dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 20px; max-width: 340px; }
+    dialog form { display: grid; grid-template-columns: 1fr; border: 0; padding: 0; }
+    dialog button.send { min-height: 44px; }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.7); }
     .empty { color: var(--muted); margin: auto; text-align: center; padding: 24px; }
     .error { color: #f0a0a0; padding: 0 20px 12px; }
     @media (max-width: 760px) {
-      html, body { overflow: auto; }
-      .app { grid-template-columns: 1fr; height: auto; min-height: 100%; }
-      aside { max-height: 34vh; }
-      main { min-height: 66vh; }
+      html, body { height: auto; overflow: visible; }
+      .app { grid-template-columns: 1fr; height: auto; }
+      aside { max-height: none; }
+      #threads { max-height: 24vh; }
+      main { overflow: visible; }
+      #log { flex: none; height: 50vh; }
       form { grid-template-columns: 1fr; }
+      button.send { min-height: 46px; }
     }
   </style>
 </head>
@@ -63,9 +77,25 @@ export function consolePage(agentName: string): string {
     <aside>
       <header>
         <h1>${escapeHtml(agentName)}</h1>
-        <div class="sub">SMS AI agent</div>
+        <div class="sub">Admin panel</div>
       </header>
       <div class="status" id="status"></div>
+      <section class="panel" id="panel" aria-label="Admin controls" hidden>
+        <div class="row" id="brains"></div>
+        <div class="row">
+          <button type="button" id="sales"></button>
+          <button type="button" data-command="/apps">Check my apps</button>
+        </div>
+        <textarea id="salesInfo" rows="3" aria-label="What you sell" placeholder="What you sell, with real prices and links"></textarea>
+        <button type="button" id="saveSales">Save sales info</button>
+        <input id="blockPhone" aria-label="Phone number to block" placeholder="Phone number to block" />
+        <div class="row">
+          <button type="button" id="block">Block</button>
+          <button type="button" id="unblock">Unblock</button>
+        </div>
+        <output id="blocked"></output>
+        <output id="commandReply" aria-live="polite"></output>
+      </section>
       <div id="threads"></div>
     </aside>
     <main>
@@ -82,6 +112,14 @@ export function consolePage(agentName: string): string {
       </form>
     </main>
   </div>
+  <dialog id="login">
+    <form method="dialog" id="loginForm">
+      <h1>Unlock the console</h1>
+      <input id="token" type="password" autocomplete="current-password" aria-label="Console token" placeholder="Console token" required />
+      <div class="error" id="loginError" role="alert"></div>
+      <button class="send" type="submit">Unlock</button>
+    </form>
+  </dialog>
   <script>
     const state = { phone: "+15555550100", threads: [] };
     const threadsEl = document.getElementById("threads");
@@ -97,20 +135,80 @@ export function consolePage(agentName: string): string {
       errorEl.textContent = message || "";
     }
 
+    const loginEl = document.getElementById("login");
+    const loginErrorEl = document.getElementById("loginError");
+    const salesInfoEl = document.getElementById("salesInfo");
+    // Kept for this tab only, so closing the tab locks the console.
+    let token = sessionStorage.getItem("consoleToken") || "";
+
     async function api(path, options) {
-      const response = await fetch(path, options);
+      const response = await fetch(path, {
+        ...options,
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      });
       const data = await response.json().catch(() => ({}));
+      if (response.status === 401 || response.status === 503) {
+        loginErrorEl.textContent = token || response.status === 503 ? data.error || "" : "";
+        if (!loginEl.open) loginEl.showModal();
+      }
       if (!response.ok) throw new Error(data.error || ("Request failed: " + response.status));
       return data;
     }
 
     function renderStatus(status) {
       statusEl.innerHTML = [
-        chip("Grok", status.ai),
+        chip(labels[status.brain], status.ready[status.brain]),
         chip("Twilio", status.twilio),
-        chip("Inbox", true),
+        '<span class="chip">' + status.aiToday + " of " + status.aiLimit + " AI replies today</span>",
       ].join("");
+      document.getElementById("panel").hidden = false;
+      document.getElementById("brains").innerHTML = Object.keys(labels).map((brain) =>
+        '<button type="button" data-command="/brain ' + brain + '"' +
+        (brain === status.brain ? ' class="on" aria-pressed="true"' : ' aria-pressed="false"') +
+        (status.ready[brain] ? "" : ' disabled title="Not connected yet"') + ">" + labels[brain] + "</button>"
+      ).join("");
+      const sales = document.getElementById("sales");
+      sales.textContent = status.sales ? "Sales: on" : "Sales: off";
+      sales.className = status.sales ? "on" : "";
+      sales.dataset.command = status.sales ? "/sales off" : "/sales on";
+      // Don't overwrite text the owner is editing.
+      if (salesInfoEl.value === savedSalesInfo) salesInfoEl.value = status.salesInfo;
+      savedSalesInfo = status.salesInfo;
+      document.getElementById("blocked").textContent =
+        status.blocked.length ? "Blocked: " + status.blocked.join(", ") : "Nobody is blocked.";
     }
+
+    const labels = { grok: "Grok", claude: "Claude", frozen: "Frozen AI" };
+    let savedSalesInfo = "";
+
+    async function command(text) {
+      const replyEl = document.getElementById("commandReply");
+      replyEl.textContent = "Working…";
+      try {
+        const data = await api("/api/admin", { method: "POST", body: JSON.stringify({ command: text }) });
+        replyEl.textContent = data.reply;
+        await refresh();
+      } catch (error) {
+        replyEl.textContent = error.message;
+      }
+    }
+
+    document.getElementById("panel").addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      if (!button) return;
+      const phone = document.getElementById("blockPhone").value.trim();
+      if (button.id === "saveSales") command("/sales info " + salesInfoEl.value);
+      else if (button.id === "block" || button.id === "unblock") command("/" + button.id + " " + phone);
+      else if (button.dataset.command) command(button.dataset.command);
+    });
+
+    document.getElementById("loginForm").addEventListener("submit", () => {
+      token = document.getElementById("token").value.trim();
+      sessionStorage.setItem("consoleToken", token);
+      document.getElementById("token").value = "";
+      showError("");
+      refresh().catch((error) => showError(error.message));
+    });
 
     function chip(label, on) {
       return '<span class="chip ' + (on ? "on" : "off") + '">' + label + (on ? " ready" : " needed") + "</span>";
@@ -181,7 +279,6 @@ export function consolePage(agentName: string): string {
       try {
         await api("/api/inbound", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ phone, body }),
         });
         bodyEl.value = "";
@@ -192,7 +289,7 @@ export function consolePage(agentName: string): string {
     });
 
     refresh().catch((error) => showError(error.message));
-    setInterval(() => refresh().catch(() => {}), 4000);
+    setInterval(() => { if (!loginEl.open) refresh().catch(() => {}); }, 4000);
   </script>
 </body>
 </html>`;

@@ -4,6 +4,12 @@ const STATEMENTS = [
   "CREATE TABLE IF NOT EXISTS threads (phone TEXT PRIMARY KEY, opted_out INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, phone TEXT NOT NULL, direction TEXT NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL)",
   "CREATE INDEX IF NOT EXISTS messages_phone_created ON messages (phone, created_at)",
+  "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS blocked (phone TEXT PRIMARY KEY, created_at TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS admin_sessions (phone TEXT PRIMARY KEY, until TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS admin_events (id TEXT PRIMARY KEY, phone TEXT NOT NULL, event TEXT NOT NULL, created_at TEXT NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS admin_events_phone_created ON admin_events (phone, created_at)",
+  "CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, calls INTEGER NOT NULL)",
 ];
 
 export class Store {
@@ -25,7 +31,7 @@ export class Store {
          LEFT JOIN messages m ON m.id = (
            SELECT id FROM messages
            WHERE phone = t.phone
-           ORDER BY created_at DESC
+           ORDER BY created_at DESC, rowid DESC
            LIMIT 1
          )
          ORDER BY t.updated_at DESC`,
@@ -57,7 +63,7 @@ export class Store {
          LEFT JOIN messages m ON m.id = (
            SELECT id FROM messages
            WHERE phone = t.phone
-           ORDER BY created_at DESC
+           ORDER BY created_at DESC, rowid DESC
            LIMIT 1
          )
          WHERE t.phone = ?`,
@@ -87,7 +93,7 @@ export class Store {
         `SELECT id, phone, direction, body, source, created_at
          FROM messages
          WHERE phone = ?
-         ORDER BY created_at DESC
+         ORDER BY created_at DESC, rowid DESC
          LIMIT ?`,
       )
       .bind(phone, limit)
@@ -168,4 +174,116 @@ export class Store {
       .bind(phone, optedOut ? 1 : 0, now)
       .run();
   }
+
+  async countInbound(phone: string, since: string): Promise<number> {
+    return this.count(
+      "SELECT COUNT(*) AS n FROM messages WHERE phone = ? AND direction = 'in' AND created_at >= ?",
+      phone,
+      since,
+    );
+  }
+
+  async getSetting(key: string): Promise<string | null> {
+    const row = await this.db
+      .prepare("SELECT value FROM settings WHERE key = ?")
+      .bind(key)
+      .first<{ value: string }>();
+    return row?.value ?? null;
+  }
+
+  async setSetting(key: string, value: string): Promise<void> {
+    await this.db
+      .prepare(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      )
+      .bind(key, value)
+      .run();
+  }
+
+  async isBlocked(phone: string): Promise<boolean> {
+    return (await this.count("SELECT COUNT(*) AS n FROM blocked WHERE phone = ?", phone)) > 0;
+  }
+
+  async listBlocked(): Promise<string[]> {
+    const rows = await this.db
+      .prepare("SELECT phone FROM blocked ORDER BY created_at DESC")
+      .all<{ phone: string }>();
+    return (rows.results ?? []).map((row) => row.phone);
+  }
+
+  async setBlocked(phone: string, blocked: boolean): Promise<void> {
+    if (blocked) {
+      await this.db
+        .prepare("INSERT OR IGNORE INTO blocked (phone, created_at) VALUES (?, ?)")
+        .bind(phone, new Date().toISOString())
+        .run();
+    } else {
+      await this.db.prepare("DELETE FROM blocked WHERE phone = ?").bind(phone).run();
+    }
+  }
+
+  async isAdmin(phone: string): Promise<boolean> {
+    return (
+      (await this.count(
+        "SELECT COUNT(*) AS n FROM admin_sessions WHERE phone = ? AND until > ?",
+        phone,
+        new Date().toISOString(),
+      )) > 0
+    );
+  }
+
+  async setAdminUntil(phone: string, until: string): Promise<void> {
+    await this.db
+      .prepare(
+        "INSERT INTO admin_sessions (phone, until) VALUES (?, ?) ON CONFLICT(phone) DO UPDATE SET until = excluded.until",
+      )
+      .bind(phone, until)
+      .run();
+  }
+
+  async logEvent(phone: string, event: string): Promise<void> {
+    await this.db
+      .prepare("INSERT INTO admin_events (id, phone, event, created_at) VALUES (?, ?, ?, ?)")
+      .bind(crypto.randomUUID(), phone, event, new Date().toISOString())
+      .run();
+  }
+
+  async countEvents(phone: string, event: string, since: string): Promise<number> {
+    return this.count(
+      "SELECT COUNT(*) AS n FROM admin_events WHERE phone = ? AND event = ? AND created_at >= ?",
+      phone,
+      event,
+      since,
+    );
+  }
+
+  async aiCallsToday(): Promise<number> {
+    const row = await this.db
+      .prepare("SELECT calls FROM ai_usage WHERE day = ?")
+      .bind(today())
+      .first<{ calls: number }>();
+    return row?.calls ?? 0;
+  }
+
+  /** Counts one AI call. Returns false, without counting, once the day's limit is reached. */
+  async claimAiCall(limit: number): Promise<boolean> {
+    const row = await this.db
+      .prepare(
+        `INSERT INTO ai_usage (day, calls) VALUES (?, 1)
+         ON CONFLICT(day) DO UPDATE SET calls = calls + 1 WHERE calls < ?
+         RETURNING calls`,
+      )
+      .bind(today(), limit)
+      .first<{ calls: number }>();
+    return row !== null;
+  }
+
+  private async count(sql: string, ...values: string[]): Promise<number> {
+    const row = await this.db.prepare(sql).bind(...values).first<{ n: number }>();
+    return row?.n ?? 0;
+  }
+}
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
 }
