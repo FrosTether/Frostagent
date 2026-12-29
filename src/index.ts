@@ -1,5 +1,6 @@
 import {
   generateReply,
+  selectRoute,
   helpText,
   startText,
   stopText,
@@ -39,9 +40,11 @@ export default {
       if (request.method === "GET" && url.pathname === "/api/status") {
         const denied = requireConsole(request, env);
         if (denied) return denied;
+        const route = selectRoute(env);
         return json({
           agent: agentName,
-          ai: Boolean(env.XAI_API_KEY),
+          ai: Boolean(route),
+          provider: route?.label ?? null,
           twilio: Boolean(env.TWILIO_AUTH_TOKEN && env.TWILIO_PHONE_NUMBER),
         });
       }
@@ -165,7 +168,7 @@ async function handleInbound(input: {
 
   const history = await store.listMessages(phone);
   const generated = await generateReply({
-    apiKey: env.XAI_API_KEY,
+    env,
     agentName,
     history: history.slice(0, -1),
     inbound: body,

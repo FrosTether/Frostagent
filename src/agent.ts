@@ -1,6 +1,24 @@
-import type { Message } from "./types";
+import type { AgentSecrets, Message } from "./types";
 
-const MODEL = "grok-4.5";
+// Credentials must belong to projects without billing. A model ID alone
+// cannot tell us whether the operator upgraded the account.
+export function selectRoute(env: AgentSecrets) {
+  const groq = env.GROQ_FREE_API_KEY?.trim();
+  const gemini = env.GEMINI_FREE_API_KEY?.trim();
+  if (groq) return {
+    label: "Groq",
+    endpoint: "https://api.groq.com/openai/v1/chat/completions",
+    model: "openai/gpt-oss-20b",
+    key: groq,
+  };
+  if (gemini) return {
+    label: "Gemini",
+    endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    model: "gemini-3.1-flash-lite",
+    key: gemini,
+  };
+  return null;
+}
 
 export function systemPrompt(agentName: string): string {
   return [
@@ -14,57 +32,55 @@ export function systemPrompt(agentName: string): string {
 }
 
 export async function generateReply(input: {
-  apiKey: string | undefined;
+  env: AgentSecrets;
   agentName: string;
   history: Message[];
   inbound: string;
 }): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
-  if (!input.apiKey) {
-    return {
-      ok: false,
-      error: `${input.agentName} is online, but the model key is not configured yet.`,
-    };
+  const route = selectRoute(input.env);
+  if (!route) {
+    return { ok: false, error: `${input.agentName} has no free model configured yet.` };
   }
-
   const messages = [
     { role: "system", content: systemPrompt(input.agentName) },
-    ...input.history.slice(-16).map((message) => ({
+    ...input.history.slice(-6).map((message) => ({
       role: message.direction === "in" ? "user" : "assistant",
-      content: message.body,
+      content: message.body.slice(0, 700),
     })),
     { role: "user", content: input.inbound },
   ];
 
-  const response = await fetch("https://api.x.ai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${input.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: MODEL,
-      temperature: 0.4,
-      max_tokens: 220,
-      messages,
-    }),
-  });
-
-  if (!response.ok) {
-    const detail = await response.text();
-    return {
-      ok: false,
-      error: `The model request failed (${response.status}). ${detail.slice(0, 180)}`,
+  // One provider per message. Never forward a failed request elsewhere.
+  const unavailable = { ok: false as const, error: "AI unavailable right now. Please try later." };
+  try {
+    const response = await fetch(route.endpoint, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(8500),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${route.key}`,
+      },
+      body: JSON.stringify({
+        model: route.model,
+        max_tokens: 512,
+        ...(route.label === "Groq" ? { reasoning_effort: "low", include_reasoning: false } : {}),
+        messages,
+      }),
+    });
+    if (response.status === 429) {
+      return { ok: false, error: "AI usage limit reached. Please try later." };
+    }
+    if (!response.ok) return unavailable;
+    const payload = (await response.json()) as {
+      choices?: Array<{ message?: { content?: unknown } }>;
     };
+    const text = payload.choices?.[0]?.message?.content;
+    if (typeof text !== "string" || !text.trim()) return unavailable;
+    return { ok: true, text: text.trim().slice(0, 1200) };
+  } catch {
+    return unavailable;
   }
-
-  const payload = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const text = payload.choices?.[0]?.message?.content?.trim();
-  if (!text) {
-    return { ok: false, error: "The model returned an empty reply." };
-  }
-  return { ok: true, text: text.slice(0, 1200) };
 }
 
 export function helpText(agentName: string): string {

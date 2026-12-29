@@ -1,5 +1,7 @@
 # Copy to .dev.vars for local wrangler dev. Never commit real secrets.
-XAI_API_KEY=
+# Use only a free plan without billing. Groq takes precedence.
+GROQ_FREE_API_KEY=
+GEMINI_FREE_API_KEY=
 TWILIO_ACCOUNT_SID=
 TWILIO_AUTH_TOKEN=
 TWILIO_PHONE_NUMBER=
