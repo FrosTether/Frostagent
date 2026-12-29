@@ -88,7 +88,7 @@ export function consolePage(agentName: string): string {
         </div>
         <textarea id="salesInfo" rows="3" aria-label="What you sell" placeholder="What you sell, with real prices and links"></textarea>
         <button type="button" id="saveSales">Save sales info</button>
-        <input id="blockPhone" aria-label="Phone number to block" placeholder="Phone number to block" />
+        <input id="blockPhone" aria-label="Phone number to block" placeholder="Phone or fb: id to block" />
         <div class="row">
           <button type="button" id="block">Block</button>
           <button type="button" id="unblock">Unblock</button>
@@ -178,7 +178,7 @@ export function consolePage(agentName: string): string {
         status.blocked.length ? "Blocked: " + status.blocked.join(", ") : "Nobody is blocked.";
     }
 
-    const labels = { grok: "Grok", claude: "Claude", frozen: "Frozen AI" };
+    const labels = { grok: "Grok", claude: "Claude", muse: "Muse", frozen: "Frozen AI" };
     let savedSalesInfo = "";
 
     async function command(text) {

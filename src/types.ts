@@ -1,7 +1,7 @@
 export type Direction = "in" | "out";
 /** "admin" messages are the owner's commands. They are never sent to a model. */
-export type Source = "twilio" | "console" | "admin";
-export type Brain = "grok" | "claude" | "frozen";
+export type Source = "twilio" | "console" | "facebook" | "admin";
+export type Brain = "grok" | "claude" | "muse" | "frozen";
 
 export type Thread = {
   phone: string;
@@ -25,6 +25,8 @@ export type AgentSecrets = {
   PUBLIC_URL?: string;
   XAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
+  /** Meta Model API key, for Muse. */
+  META_API_KEY?: string;
   /** OpenAI-style base URL of your Frozen AI server, ending in /v1. */
   FROZEN_AI_URL?: string;
   FROZEN_AI_KEY?: string;
@@ -38,5 +40,11 @@ export type AgentSecrets = {
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
   TWILIO_PHONE_NUMBER?: string;
+  /** Facebook app secret. Signs every Messenger webhook. */
+  FB_APP_SECRET?: string;
+  /** Page access token. Lets the agent reply as the Page. */
+  FB_PAGE_TOKEN?: string;
+  /** Any long random text. Facebook sends it once to prove the webhook is yours. */
+  FB_VERIFY_TOKEN?: string;
   CONSOLE_TOKEN?: string;
 };

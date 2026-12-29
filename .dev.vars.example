@@ -2,6 +2,7 @@
 # Brains: any you leave empty stay off.
 XAI_API_KEY=
 ANTHROPIC_API_KEY=
+META_API_KEY=
 # Your own model, from `frozen serve`. The URL ends in /v1.
 FROZEN_AI_URL=
 FROZEN_AI_KEY=
@@ -11,5 +12,9 @@ OWNER_PHONES=
 TWILIO_ACCOUNT_SID=
 TWILIO_AUTH_TOKEN=
 TWILIO_PHONE_NUMBER=
+# Facebook Page replies need all three, plus META_API_KEY.
+FB_APP_SECRET=
+FB_PAGE_TOKEN=
+FB_VERIFY_TOKEN=
 # Required. The console stays locked until this is set.
 CONSOLE_TOKEN=

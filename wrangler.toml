@@ -4,10 +4,11 @@ main = "src/index.ts"
 compatibility_date = "2026-12-28"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
+preview_urls = false
 
 [vars]
 AGENT_NAME = "Frostagent"
-PUBLIC_URL = ""
+PUBLIC_URL = "https://frostagent.voluntaryistj.workers.dev"
 # Sites the /apps command checks, as Name=https://url pairs.
 APPS = "CookAIe=https://cook.finux.tech/, LibreTY=https://libregpt.finux.tech/, Frozen AI guide=https://ai.finux.tech/, Finux=https://finux.tech/"
 # Most AI replies per day (UTC), across everyone, so a flood can't run up the bill.

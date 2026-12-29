@@ -5,12 +5,14 @@ import type { AgentSecrets, Brain, Message } from "./types";
 const TIMEOUT_MS = 12_000;
 const GROK_MODEL = "grok-4.5";
 const CLAUDE_MODEL = "claude-opus-5-6";
+const MUSE_MODEL = "muse-spark-1.3";
 const MAX_REPLY = 1200;
 
-export const BRAINS: readonly Brain[] = ["grok", "claude", "frozen"];
+export const BRAINS: readonly Brain[] = ["grok", "claude", "muse", "frozen"];
 export const BRAIN_LABEL: Record<Brain, string> = {
   grok: "Grok",
   claude: "Claude",
+  muse: "Muse",
   frozen: "Frozen AI",
 };
 
@@ -31,6 +33,7 @@ export function isBrain(value: string): value is Brain {
 export function brainReady(brain: Brain, env: AgentSecrets): boolean {
   if (brain === "grok") return Boolean(env.XAI_API_KEY);
   if (brain === "claude") return Boolean(env.ANTHROPIC_API_KEY);
+  if (brain === "muse") return Boolean(env.META_API_KEY);
   return Boolean(env.FROZEN_AI_URL && env.FROZEN_AI_KEY);
 }
 
@@ -51,7 +54,9 @@ export async function askBrain(brain: Brain, input: BrainInput): Promise<BrainRe
         ? await askGrok(input)
         : brain === "claude"
           ? await askClaude(input)
-          : await askFrozen(input);
+          : brain === "muse"
+            ? await askMuse(input)
+            : await askFrozen(input);
     if (!text) return { ok: false, error: `${BRAIN_LABEL[brain]} returned an empty reply.` };
     return { ok: true, text: text.slice(0, MAX_REPLY) };
   } catch (error) {
@@ -107,6 +112,22 @@ async function askGrok(input: BrainInput): Promise<string> {
       model: GROK_MODEL,
       temperature: 0.4,
       max_tokens: 220,
+      messages: [
+        { role: "system", content: input.system },
+        ...turns(input.history),
+        { role: "user", content: input.inbound },
+      ],
+    },
+  );
+}
+
+async function askMuse(input: BrainInput): Promise<string> {
+  return chatCompletion(
+    "https://api.meta.ai/v1/chat/completions",
+    { Authorization: `Bearer ${input.env.META_API_KEY}` },
+    {
+      model: MUSE_MODEL,
+      max_tokens: 4000, // may include reasoning; the prompt keeps the reply itself short
       messages: [
         { role: "system", content: input.system },
         ...turns(input.history),

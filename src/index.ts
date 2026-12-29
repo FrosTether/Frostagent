@@ -9,6 +9,7 @@ import {
 import {
   BUSY_TEXT,
   DENIED_TEXT,
+  facebookIntro,
   helpText,
   SLOW_DOWN_TEXT,
   startText,
@@ -16,6 +17,13 @@ import {
   systemPrompt,
 } from "./agent";
 import { askBrain, sha256Hex } from "./brains";
+import {
+  type FacebookMessage,
+  facebookMessages,
+  isFacebookContact,
+  isValidFacebookSignature,
+  sendFacebook,
+} from "./facebook";
 import { Store } from "./store";
 import {
   commandOf,
@@ -34,7 +42,7 @@ type Env = Cloudflare.Env & AgentSecrets;
 const HOURLY_TEXTS = 30; // per phone
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const store = new Store(env.DB);
     await store.ready();
@@ -57,6 +65,7 @@ export default {
           agent: agentName,
           ...(await adminStatus(store, env)),
           twilio: Boolean(env.TWILIO_AUTH_TOKEN && env.TWILIO_PHONE_NUMBER),
+          facebook: facebookReady(env) && Boolean(env.META_API_KEY),
         });
       }
       if (request.method === "GET" && url.pathname === "/api/threads") {
@@ -67,7 +76,8 @@ export default {
       if (request.method === "GET" && url.pathname.startsWith("/api/threads/")) {
         const denied = await requireConsole(request, env);
         if (denied) return denied;
-        const phone = normalizePhone(decodeURIComponent(url.pathname.slice("/api/threads/".length)));
+        const id = decodeURIComponent(url.pathname.slice("/api/threads/".length));
+        const phone = isFacebookContact(id) ? id : normalizePhone(id);
         if (!phone) return json({ error: "Phone number is required." }, 400);
         return json({
           thread: await store.getThread(phone),
@@ -100,6 +110,12 @@ export default {
       }
       if (request.method === "POST" && url.pathname === "/sms") {
         return handleTwilio(request, env, store, agentName);
+      }
+      if (request.method === "GET" && url.pathname === "/facebook") {
+        return verifyFacebook(url, env);
+      }
+      if (request.method === "POST" && url.pathname === "/facebook") {
+        return handleFacebook(request, env, ctx, store, agentName);
       }
       return json({ error: "Not found" }, 404);
     } catch (error) {
@@ -146,6 +162,67 @@ async function handleTwilio(
 
   if (!result.reply) return twiml(twimlEmpty());
   return twiml(twimlMessage(result.reply));
+}
+
+function facebookReady(env: Env): boolean {
+  return Boolean(env.FB_APP_SECRET && env.FB_PAGE_TOKEN && env.FB_VERIFY_TOKEN);
+}
+
+async function verifyFacebook(url: URL, env: Env): Promise<Response> {
+  if (!facebookReady(env)) return new Response("Facebook is not configured", { status: 503 });
+  const token = url.searchParams.get("hub.verify_token") ?? "";
+  const matches = (await sha256Hex(token)) === (await sha256Hex(env.FB_VERIFY_TOKEN ?? ""));
+  if (url.searchParams.get("hub.mode") !== "subscribe" || !matches) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  return new Response(url.searchParams.get("hub.challenge") ?? "");
+}
+
+async function handleFacebook(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  store: Store,
+  agentName: string,
+): Promise<Response> {
+  if (!facebookReady(env)) return new Response("Facebook is not configured", { status: 503 });
+  const raw = new Uint8Array(await request.arrayBuffer());
+  const signature = request.headers.get("X-Hub-Signature-256") ?? "";
+  if (!isValidFacebookSignature(env.FB_APP_SECRET ?? "", signature, raw)) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  const messages = facebookMessages(JSON.parse(new TextDecoder().decode(raw)));
+  // Facebook wants an answer within 5 seconds, so the model runs after this response.
+  ctx.waitUntil(
+    Promise.all(messages.map((message) => answerFacebook(message, env, store, agentName))),
+  );
+  return new Response("EVENT_RECEIVED");
+}
+
+async function answerFacebook(
+  message: FacebookMessage,
+  env: Env,
+  store: Store,
+  agentName: string,
+): Promise<void> {
+  try {
+    if (!(await store.claimFacebookMessage(message.mid))) return;
+    const isNew = !(await store.getThread(message.contact));
+    const { reply } = await handleInbound({
+      store,
+      env,
+      agentName,
+      phone: message.contact,
+      body: message.body,
+      source: "facebook",
+    });
+    if (!reply) return;
+    const text = isNew ? `${facebookIntro(agentName)}\n\n${reply}` : reply;
+    await sendFacebook(env.FB_PAGE_TOKEN ?? "", message.contact, text);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "unexpected error";
+    console.error(JSON.stringify({ event: "facebook_failed", message: detail }));
+  }
 }
 
 async function handleInbound(input: {
@@ -213,7 +290,7 @@ async function handleInbound(input: {
     return { reply: null, optedOut: true };
   }
 
-  const reply = await answer({ store, env, agentName, phone, body });
+  const reply = await answer({ store, env, agentName, phone, body, source });
   await store.addMessage({ phone, direction: "out", body: reply, source });
   return { reply, optedOut: false };
 }
@@ -224,8 +301,10 @@ async function answer(input: {
   agentName: string;
   phone: string;
   body: string;
+  source: Source;
 }): Promise<string> {
-  const { store, env, agentName, phone, body } = input;
+  const { store, env, agentName, phone, body, source } = input;
+  const facebook = source === "facebook";
   if (!(await store.claimAiCall(dailyLimit(env)))) {
     console.warn(JSON.stringify({ event: "daily_ai_limit_reached" }));
     return BUSY_TEXT;
@@ -233,10 +312,10 @@ async function answer(input: {
   const history = (await store.listMessages(phone)).slice(0, -1);
   const salesInfo =
     (await store.getSetting("sales")) === "on" ? await store.getSetting("sales_info") : null;
-  const result = await askBrain(await currentBrain(store), {
+  const result = await askBrain(facebook ? "muse" : await currentBrain(store), {
     env,
     phone,
-    system: systemPrompt(agentName, salesInfo ?? ""),
+    system: systemPrompt(agentName, salesInfo ?? "", facebook ? "Facebook Messenger" : "SMS"),
     history: history.filter((message) => message.source !== "admin"),
     inbound: body,
   });

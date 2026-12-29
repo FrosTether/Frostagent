@@ -56,12 +56,27 @@ https://<your-worker>/sms
 
 Set `PUBLIC_URL` to that same origin so signature checks use the URL Twilio signed.
 
+## Facebook
+
+Muse answers messages sent to a Facebook **Page**. Facebook doesn't let any app answer a personal profile's messages.
+
+Needs four secrets: `META_API_KEY` (Muse), `FB_APP_SECRET`, `FB_PAGE_TOKEN` and `FB_VERIFY_TOKEN` (any long random text you choose). `/facebook` is off until the three `FB_` ones are set.
+
+1. At developers.facebook.com, create an app with the **Engage with customers on Messenger** use case.
+2. Set the callback URL to `https://<your-worker>/facebook` and the verify token to your `FB_VERIFY_TOKEN`.
+3. Connect your Page, copy its token into `FB_PAGE_TOKEN`, and subscribe the Page to `messages`.
+
+Until Facebook approves the app for `pages_messaging` (App Review), only people with a role on the app get answers.
+
+The first reply in each conversation says it is automated. Facebook always uses Muse, whatever `/brain` is set to. Admin codes never work there.
+
 ## Models
 
 | Name | Secrets | Notes |
 |---|---|---|
 | `grok` | `XAI_API_KEY` | The default until you switch |
 | `claude` | `ANTHROPIC_API_KEY` | Claude Opus 5.6, which needs 30-day data retention on the Anthropic account |
+| `muse` | `META_API_KEY` | Meta Muse Spark. Always used for Facebook |
 | `frozen` | `FROZEN_AI_URL`, `FROZEN_AI_KEY` | Your own [Frozen AI](https://github.com/FrosTether/frozen-ai) server. The URL ends in `/v1` |
 
 `frozen serve` ignores system messages and remembers each texter by itself, so Frostagent puts its rules inside each message and gives every phone number its own vault.
@@ -81,9 +96,9 @@ Text `/` followed by the code. That opens admin for 15 minutes and switches to F
 |---|---|
 | `/status` | Model, sales, blocked count, AI replies today |
 | `/apps` | Checks that each site in `APPS` answers |
-| `/brain grok`, `claude` or `frozen` | Switch model |
+| `/brain grok`, `claude`, `muse` or `frozen` | Switch model |
 | `/sales info TEXT`, `/sales on`, `/sales off` | What to offer, and whether to |
-| `/block NUMBER`, `/unblock NUMBER` | Ignore a phone |
+| `/block NUMBER`, `/unblock NUMBER` | Ignore a phone, or a Facebook sender by the `fb:` id shown in the inbox |
 | `/lock` | End admin now |
 
 The web console has the same controls. Ordinary code runs these commands, not a model, so nobody can talk the AI into one.

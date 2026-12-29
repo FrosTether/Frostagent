@@ -10,6 +10,7 @@ const STATEMENTS = [
   "CREATE TABLE IF NOT EXISTS admin_events (id TEXT PRIMARY KEY, phone TEXT NOT NULL, event TEXT NOT NULL, created_at TEXT NOT NULL)",
   "CREATE INDEX IF NOT EXISTS admin_events_phone_created ON admin_events (phone, created_at)",
   "CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, calls INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS facebook_seen (mid TEXT PRIMARY KEY, created_at TEXT NOT NULL)",
 ];
 
 export class Store {
@@ -255,6 +256,20 @@ export class Store {
       event,
       since,
     );
+  }
+
+  /** Facebook resends messages it thinks were missed. True only the first time one arrives. */
+  async claimFacebookMessage(mid: string): Promise<boolean> {
+    const now = new Date().toISOString();
+    const row = await this.db
+      .prepare("INSERT OR IGNORE INTO facebook_seen (mid, created_at) VALUES (?, ?) RETURNING mid")
+      .bind(mid, now)
+      .first();
+    await this.db
+      .prepare("DELETE FROM facebook_seen WHERE created_at < ?")
+      .bind(new Date(Date.now() - 2 * 86_400_000).toISOString())
+      .run();
+    return row !== null;
   }
 
   async aiCallsToday(): Promise<number> {

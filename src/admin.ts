@@ -1,5 +1,6 @@
 import { BRAIN_LABEL, BRAINS, brainReady, isBrain, sha256Hex, switchTarget } from "./brains";
 import type { Store } from "./store";
+import { isFacebookContact } from "./facebook";
 import { normalizePhone } from "./twilio";
 import type { AgentSecrets, Brain } from "./types";
 
@@ -8,7 +9,7 @@ const MAX_FAILURES = 5;
 const MAX_SALES_INFO = 2000;
 
 export const ADMIN_HELP =
-  "Commands: /status, /apps, /brain grok|claude|frozen, /sales on|off, /sales info TEXT, /block NUMBER, /unblock NUMBER, /lock";
+  "Commands: /status, /apps, /brain grok|claude|muse|frozen, /sales on|off, /sales info TEXT, /block NUMBER, /unblock NUMBER, /lock";
 
 /** Admin codes are never stored and never sent to a model, even when mistyped. */
 export function containsCode(env: AgentSecrets, phone: string, body: string): boolean {
@@ -92,7 +93,7 @@ export async function runCommand(
       return checkApps(env.APPS ?? "");
     case "brain": {
       const brain = argument.toLowerCase();
-      if (!isBrain(brain)) return "Use /brain grok, /brain claude or /brain frozen.";
+      if (!isBrain(brain)) return "Use /brain grok, /brain claude, /brain muse or /brain frozen.";
       if (!brainReady(brain, env)) return `${BRAIN_LABEL[brain]} isn't connected yet. Nothing changed.`;
       await store.setSetting("brain", brain);
       return `Now using ${BRAIN_LABEL[brain]}.`;
@@ -119,8 +120,8 @@ export async function runCommand(
     }
     case "block":
     case "unblock": {
-      const phone = normalizePhone(argument);
-      if (phone.length < 8) return `Use /${command} with a full phone number.`;
+      const phone = isFacebookContact(argument) ? argument : normalizePhone(argument);
+      if (phone.length < 8) return `Use /${command} with a full phone number, or an fb: id from the inbox.`;
       await store.setBlocked(phone, command === "block");
       return `${phone} is ${command === "block" ? "blocked" : "unblocked"}.`;
     }
@@ -138,6 +139,7 @@ export async function adminStatus(store: Store, env: AgentSecrets) {
     ready: {
       grok: brainReady("grok", env),
       claude: brainReady("claude", env),
+      muse: brainReady("muse", env),
       frozen: brainReady("frozen", env),
     },
     sales: (await store.getSetting("sales")) === "on",

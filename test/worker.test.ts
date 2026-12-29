@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createExecutionContextStub } from "./context";
 import { getPlatformProxy } from "wrangler";
 import worker from "../src/index";
 import type { AgentSecrets } from "../src/types";
@@ -12,6 +13,7 @@ const SECRETS: AgentSecrets = {
   XAI_API_KEY: "test-xai",
   ANTHROPIC_API_KEY: "test-claude",
   CONSOLE_TOKEN: "test-console",
+  PUBLIC_URL: "https://agent.test",
   TWILIO_AUTH_TOKEN: "test-twilio",
   ADMIN_CODE: "424242424",
   OWNER_PHONES: OWNER,
@@ -49,6 +51,7 @@ beforeEach(async () => {
     }
     if (url.includes("frozen.test")) return Response.json({ choices: [{ message: { content: "from frozen" } }] });
     if (url.includes("api.x.ai")) return Response.json({ choices: [{ message: { content: "from grok" } }] });
+    if (url.includes("api.meta.ai")) return Response.json({ choices: [{ message: { content: "from muse" } }] });
     return new Response("ok");
   });
 });
@@ -57,8 +60,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function send(path: string, init: RequestInit = {}, secrets: AgentSecrets = SECRETS) {
-  return worker.fetch(new Request(`https://agent.test${path}`, init), { ...proxy.env, ...secrets });
+async function send(path: string, init: RequestInit = {}, secrets: AgentSecrets = SECRETS) {
+  const ctx = createExecutionContextStub();
+  const response = await worker.fetch(new Request(`https://agent.test${path}`, init), { ...proxy.env, ...secrets }, ctx);
+  await ctx.settled();
+  return response;
 }
 async function text(phone: string, body: string, secrets: AgentSecrets = SECRETS): Promise<string | null> {
   const response = await send(
@@ -195,6 +201,72 @@ describe("firewall", () => {
     expect((await post("forged")).status).toBe(403);
     expect((await post(signed, { ...SECRETS, TWILIO_AUTH_TOKEN: "" })).status).toBe(503);
     expect(await (await post(signed)).text()).toContain("<Message>from grok</Message>");
+  });
+});
+
+describe("facebook", () => {
+  const FB: AgentSecrets = {
+    ...SECRETS,
+    META_API_KEY: "test-meta",
+    FB_APP_SECRET: "test-app-secret",
+    FB_PAGE_TOKEN: "test-page-token",
+    FB_VERIFY_TOKEN: "test-verify",
+  };
+  const event = (mid: string, body: string, extra = {}) => ({
+    sender: { id: "12345" },
+    message: { mid, text: body, ...extra },
+  });
+  const post = (events: unknown[], secrets = FB, key = "test-app-secret") => {
+    const body = JSON.stringify({ object: "page", entry: [{ messaging: events }] });
+    const signature = `sha256=${createHmac("sha256", key).update(body).digest("hex")}`;
+    return send("/facebook", { method: "POST", headers: { "X-Hub-Signature-256": signature }, body }, secrets);
+  };
+  const sent = () => calls.filter((call) => call.url.includes("graph.facebook.com"));
+
+  it("answers with Muse, saying it is automated the first time only", async () => {
+    expect((await post([event("m1", "hi")])).status).toBe(200);
+    await post([event("m2", "héllo")]);
+    expect(sent().map((call) => call.body.message.text)).toEqual([
+      "Hi, I'm Frostagent, an automated AI assistant. Reply STOP to opt out.\n\nfrom muse",
+      "from muse",
+    ]);
+    expect(sent()[0].body).toMatchObject({ recipient: { id: "12345" }, messaging_type: "RESPONSE" });
+    expect(sent()[0].headers.get("Authorization")).toBe("Bearer test-page-token");
+    expect(sent()[0].url).not.toContain("test-page-token");
+    expect(calls.some((call) => call.url.includes("api.x.ai"))).toBe(false);
+  });
+
+  it("ignores repeats, echoes and attachments", async () => {
+    await post([event("m1", "hi")]);
+    await post([event("m1", "hi"), event("m2", "own reply", { is_echo: true }), event("m3", "")]);
+    expect(sent()).toHaveLength(1);
+  });
+
+  it("refuses forged events, and everything until it is set up", async () => {
+    expect((await post([event("m1", "hi")], FB, "wrong")).status).toBe(403);
+    expect((await post([event("m1", "hi")], SECRETS)).status).toBe(503);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("verifies the webhook only with the right token", async () => {
+    const path = (token: string) => `/facebook?hub.mode=subscribe&hub.verify_token=${token}&hub.challenge=987`;
+    expect(await (await send(path("test-verify"), {}, FB)).text()).toBe("987");
+    expect((await send(path("wrong"), {}, FB)).status).toBe(403);
+    expect((await send(path(""), {}, SECRETS)).status).toBe(503);
+  });
+
+  it("never unlocks admin, and can be blocked and opted out", async () => {
+    await post([event("m1", CODE)]);
+    await post([event("m2", "/status")]);
+    expect(sent().map((call) => call.body.message.text).join()).not.toMatch(/Admin on|Brain:/);
+    expect(await everythingStored()).not.toContain("424242424");
+    await post([event("m3", "STOP")]);
+    const before = sent().length;
+    await post([event("m4", "hi")]);
+    await text(OWNER, CODE);
+    expect(await text(OWNER, "/block fb:12345")).toBe("fb:12345 is blocked.");
+    await post([event("m5", "START")]);
+    expect(sent()).toHaveLength(before);
   });
 });
 
