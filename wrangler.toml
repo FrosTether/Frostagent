@@ -16,7 +16,7 @@ DAILY_AI_LIMIT = "300"
 [[d1_databases]]
 binding = "DB"
 database_name = "frostagent"
-database_id = "00000000-0000-0000-0000-000000000001"
+database_id = "68ddde6b-0be1-47aa-82f6-6f74f115a4aa"
 migrations_dir = "migrations"
 
 [observability]
