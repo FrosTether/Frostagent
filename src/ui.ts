@@ -106,7 +106,7 @@ export function consolePage(agentName: string): string {
 
     function renderStatus(status) {
       statusEl.innerHTML = [
-        chip("Grok", status.ai),
+        chip(status.provider === "Groq" ? "Groq key" : status.provider === "Gemini" ? "Gemini key" : "Free model key", status.ai),
         chip("Twilio", status.twilio),
         chip("Inbox", true),
       ].join("");

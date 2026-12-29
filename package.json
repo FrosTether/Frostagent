@@ -2,7 +2,7 @@
   "name": "frostagent",
   "private": true,
   "type": "module",
-  "description": "Frostagent: an SMS AI agent that answers texts with Grok",
+  "description": "Frostagent: an SMS AI agent that answers texts with a free-tier provider",
   "scripts": {
     "dev": "wrangler dev --ip 0.0.0.0 --port 8787",
     "build": "wrangler deploy --dry-run --outdir=dist",

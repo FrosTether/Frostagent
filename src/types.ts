@@ -21,7 +21,8 @@ export type Message = {
 export type AgentSecrets = {
   AGENT_NAME?: string;
   PUBLIC_URL?: string;
-  XAI_API_KEY?: string;
+  GROQ_FREE_API_KEY?: string;
+  GEMINI_FREE_API_KEY?: string;
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
   TWILIO_PHONE_NUMBER?: string;
