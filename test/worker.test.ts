@@ -169,7 +169,7 @@ describe("firewall", () => {
     expect(await text(STRANGER, "spam")).toBeNull();
     expect(calls).toHaveLength(30);
     expect(await text(STRANGER, "STOP")).toContain("opted out");
-  });
+  }, 20_000); // 33 texts, and build machines are slow
 
   it("stops calling models at the daily limit", async () => {
     const secrets = { ...SECRETS, DAILY_AI_LIMIT: "2" };

@@ -17,9 +17,8 @@ export class Store {
   constructor(private readonly db: D1Database) {}
 
   async ready(): Promise<void> {
-    for (const sql of STATEMENTS) {
-      await this.db.prepare(sql).run();
-    }
+    // One round trip, because this runs on every request.
+    await this.db.batch(STATEMENTS.map((sql) => this.db.prepare(sql)));
   }
 
   async listThreads(): Promise<Thread[]> {
