@@ -208,7 +208,8 @@ describe("firewall", () => {
       );
     expect((await post("forged")).status).toBe(403);
     expect((await post(signed, { ...SECRETS, TWILIO_AUTH_TOKEN: "" })).status).toBe(503);
-    expect(await (await post(signed)).text()).toContain("<Message>from grok</Message>");
+    expect(await (await post(signed)).text()).toMatch(/<Message>Finux: Hi, I(&apos;|\')m Frostagent, an automated AI assistant[\s\S]*from grok<\/Message>/);
+    expect(await (await post(signed)).text()).toContain("<Message>from grok</Message>"); // introduced once
   });
 });
 
@@ -418,6 +419,19 @@ describe("facebook", () => {
     expect(await text(OWNER, "/block fb:12345")).toBe("fb:12345 is blocked.");
     await post([event("m5", "START")]);
     expect(sent()).toHaveLength(before);
+  });
+});
+
+describe("public pages", () => {
+  it("shows the carrier pages and contact card without a token", async () => {
+    for (const path of ["/sms-info", "/privacy", "/terms"]) {
+      const response = await send(path, {}, {});
+      expect(response.status).toBe(200);
+      expect(await response.text()).toMatch(/STOP/);
+    }
+    expect(await (await send("/privacy", {}, {})).text()).toContain("do not share mobile information");
+    expect(await (await send("/terms", {}, {})).text()).toContain("Message and data rates may apply");
+    expect(await (await send("/contact.vcf", {}, {})).text()).toMatch(/^BEGIN:VCARD\r\n[\s\S]*END:VCARD\r\n$/);
   });
 });
 

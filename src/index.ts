@@ -13,6 +13,7 @@ import {
   BUSY_TEXT,
   DENIED_TEXT,
   facebookIntro,
+  smsIntro,
   helpText,
   SLOW_DOWN_TEXT,
   startText,
@@ -27,6 +28,7 @@ import {
   isValidFacebookSignature,
   sendFacebook,
 } from "./facebook";
+import { contactCard, publicPage } from "./pages";
 import { Store } from "./store";
 import {
   commandOf,
@@ -49,6 +51,18 @@ type Line = "public" | "assistant";
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    if (request.method === "GET" || request.method === "HEAD") {
+      const page = publicPage(url.pathname);
+      if (page) return html(page);
+      if (url.pathname === "/contact.vcf") {
+        return new Response(contactCard(url.origin), {
+          headers: {
+            "Content-Type": "text/vcard; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="Finux.vcf"',
+          },
+        });
+      }
+    }
     const store = new Store(env.DB);
     await store.ready();
     const agentName = env.AGENT_NAME?.trim() || "Frostagent";
@@ -170,6 +184,7 @@ async function handleTwilio(
     needsSearch(body) &&
     Boolean(env.TWILIO_ACCOUNT_SID) &&
     brainReady("claude", env);
+  const isNew = line === "public" && commandOf(body) === null && !(await store.getThread(phone));
   const run = handleInbound({ store, env, agentName, phone, body, source: "twilio", line, patient: background });
   if (background) {
     ctx.waitUntil(
@@ -194,7 +209,7 @@ async function handleTwilio(
   const result = await run;
 
   if (!result.reply) return twiml(twimlEmpty());
-  return twiml(twimlMessage(result.reply));
+  return twiml(twimlMessage(isNew ? `${smsIntro(agentName)}\n\n${result.reply}` : result.reply));
 }
 
 function facebookReady(env: Env): boolean {

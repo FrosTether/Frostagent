@@ -1,3 +1,5 @@
+import { BRAND, CONTACT_EMAIL } from "./pages";
+
 export function systemPrompt(agentName: string, salesInfo = "", channel: "SMS" | "Facebook Messenger" = "SMS"): string {
   const rules = [
     `You are ${agentName}, an AI ${channel} assistant that answers the public on behalf of the owner of Finux.`,
@@ -41,14 +43,19 @@ export function facebookIntro(agentName: string): string {
   return `Hi, I'm ${agentName}, an automated AI assistant. Reply STOP to opt out.`;
 }
 
+/** Opens every public text conversation. Matches the sample given to the carriers. */
+export function smsIntro(agentName: string): string {
+  return `${BRAND}: Hi, I'm ${agentName}, an automated AI assistant. Reply STOP to opt out, HELP for help.`;
+}
+
 export function helpText(agentName: string): string {
-  return `${agentName} answers messages with AI. Reply STOP to opt out, START to opt back in.`;
+  return `${BRAND}: ${agentName} answers messages with AI. Help: ${CONTACT_EMAIL}. Msg frequency varies. Msg & data rates may apply. Reply STOP to opt out.`;
 }
 
 export function stopText(agentName: string): string {
-  return `You are opted out of ${agentName}. Reply START to resume.`;
+  return `${BRAND}: You are opted out and will get no more messages. Reply START to resume.`;
 }
 
 export function startText(agentName: string): string {
-  return `You are opted back in. Message ${agentName} anytime.`;
+  return `${BRAND}: You agreed to get automated AI replies from ${agentName}. Msg frequency varies. Msg & data rates may apply. Reply STOP to opt out, HELP for help.`;
 }

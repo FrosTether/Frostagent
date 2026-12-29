@@ -30,6 +30,6 @@ describe("agent copy", () => {
     expect(systemPrompt("Frostagent")).toContain("Frostagent");
     expect(helpText("Frostagent")).toContain("STOP");
     expect(stopText("Frostagent")).toContain("opted out");
-    expect(startText("Frostagent")).toContain("opted back in");
+    expect(startText("Frostagent")).toContain("STOP to opt out");
   });
 });
