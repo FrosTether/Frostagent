@@ -435,6 +435,38 @@ describe("public pages", () => {
   });
 });
 
+describe("owner app", () => {
+  const auth = { Authorization: "Bearer test-console" };
+  const say = (body: string, headers: Record<string, string> = auth) =>
+    send("/api/assistant", { method: "POST", headers, body: JSON.stringify({ body }) });
+
+  it("can be installed, and shows no chat without the token", async () => {
+    expect(await (await send("/me")).text()).toContain("/me.webmanifest");
+    const manifest = (await (await send("/me.webmanifest")).json()) as { icons: Array<{ src: string }> };
+    for (const { src } of manifest.icons) {
+      const bytes = new Uint8Array(await (await send(src)).arrayBuffer());
+      expect([...bytes.slice(1, 4)]).toEqual([80, 78, 71]);
+    }
+    expect((await say("hi", {})).status).toBe(401);
+    expect((await send("/api/assistant")).status).toBe(401);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("answers as the personal assistant, remembers, and runs commands", async () => {
+    await say("/brain claude");
+    expect(((await (await say("my dog is Rex")).json()) as any).reply).toBe("from claude");
+    await say("stop"); // an ordinary word here, not an opt-out
+    await say("what is my dog called");
+    const sent = JSON.stringify(calls.at(-1)?.body);
+    expect(sent).toContain("personal AI assistant");
+    expect(sent).toContain("my dog is Rex");
+    const { messages } = (await (await send("/api/assistant", { headers: auth })).json()) as { messages: any[] };
+    expect(messages).toHaveLength(6);
+    const { threads } = (await (await send("/api/threads", { headers: auth })).json()) as { threads: any[] };
+    expect(threads).toHaveLength(0);
+  });
+});
+
 describe("sales and apps", () => {
   it("pitches only with saved facts, and only while sales is on", async () => {
     await text(OWNER, CODE);

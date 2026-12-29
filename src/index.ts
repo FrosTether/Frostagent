@@ -20,6 +20,7 @@ import {
   stopText,
   systemPrompt,
 } from "./agent";
+import { appAsset } from "./app";
 import { askBrain, brainReady, needsSearch, routeAuto, sha256Hex, type Model } from "./brains";
 import {
   type FacebookMessage,
@@ -46,6 +47,7 @@ import { consolePage } from "./ui";
 type Env = Cloudflare.Env & AgentSecrets;
 
 const HOURLY_TEXTS = 30; // per phone
+const OWNER_THREAD = "owner"; // not a phone number, so no text can land in it
 type Line = "public" | "assistant";
 
 export default {
@@ -54,6 +56,8 @@ export default {
     if (request.method === "GET" || request.method === "HEAD") {
       const page = publicPage(url.pathname);
       if (page) return html(page);
+      const asset = appAsset(url.pathname, env.AGENT_NAME || "Frostagent");
+      if (asset) return asset;
       if (url.pathname === "/contact.vcf") {
         return new Response(contactCard(url.origin), {
           headers: {
@@ -91,7 +95,7 @@ export default {
       if (request.method === "GET" && url.pathname === "/api/threads") {
         const denied = await requireConsole(request, env);
         if (denied) return denied;
-        return json({ threads: await store.listThreads() });
+        return json({ threads: (await store.listThreads()).filter((thread) => thread.phone !== OWNER_THREAD) });
       }
       if (request.method === "GET" && url.pathname.startsWith("/api/threads/")) {
         const denied = await requireConsole(request, env);
@@ -120,6 +124,15 @@ export default {
           source: "console",
         });
         return json(result);
+      }
+      if (url.pathname === "/api/assistant" && (request.method === "GET" || request.method === "POST")) {
+        const denied = await requireConsole(request, env);
+        if (denied) return denied;
+        if (request.method === "GET") return json({ messages: await store.listMessages(OWNER_THREAD) });
+        const payload = (await request.json()) as { body?: string };
+        const body = (payload.body ?? "").trim();
+        if (!body) return json({ error: "Type a message first." }, 400);
+        return json({ reply: await answerOwner(store, env, agentName, body) });
       }
       if (request.method === "POST" && url.pathname === "/api/admin") {
         const denied = await requireConsole(request, env);
@@ -344,6 +357,21 @@ async function handleInbound(input: {
   const reply = await answer({ store, env, agentName, phone, body, source, line, patient });
   await store.addMessage({ phone, direction: "out", body: reply, source });
   return { reply, optedOut: false };
+}
+
+/** The owner's app chat. The console token already proved who is asking. */
+async function answerOwner(store: Store, env: Env, agentName: string, body: string): Promise<string> {
+  const phone = OWNER_THREAD;
+  if (body.startsWith("/")) {
+    // Commands stay out of the saved chat, in case one is the admin code.
+    return runCommand(store, env, "console", body);
+  }
+  await store.addMessage({ phone, direction: "in", body, source: "console" });
+  const reply = await answer({
+    store, env, agentName, phone, body, source: "console", line: "assistant", patient: true,
+  });
+  await store.addMessage({ phone, direction: "out", body: reply, source: "console" });
+  return reply;
 }
 
 async function answer(input: {
