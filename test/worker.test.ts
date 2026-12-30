@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createExecutionContextStub } from "./context";
 import { getPlatformProxy } from "wrangler";
 import worker from "../src/index";
+import { inkboxHookToken } from "../src/inkbox";
 import type { AgentSecrets } from "../src/types";
 
 // Made-up values. Real codes, keys and phone numbers never go in this repo.
@@ -464,6 +465,68 @@ describe("owner app", () => {
     expect(messages).toHaveLength(6);
     const { threads } = (await (await send("/api/threads", { headers: auth })).json()) as { threads: any[] };
     expect(threads).toHaveLength(0);
+  });
+});
+
+describe("inkbox line", () => {
+  const INK = { ...SECRETS, INKBOX_API_KEY: "test-inkbox", OPENAI_API_KEY: "test-openai" };
+  let count = 0;
+  async function text(content: string | null, options: { from?: string; auth?: string; secrets?: AgentSecrets; message?: object } = {}) {
+    const auth = options.auth ?? `Bearer ${await inkboxHookToken("test-inkbox")}`;
+    const message = {
+      id: `m${++count}`, conversation_id: "c1", remote_number: options.from ?? OWNER,
+      content, direction: "inbound", is_group: false, ...options.message,
+    };
+    const response = await send(
+      "/inkbox",
+      { method: "POST", headers: { Authorization: auth }, body: JSON.stringify({ event_type: "imessage.received", data: { message } }) },
+      options.secrets ?? INK,
+    );
+    return { status: response.status, replies: calls.filter((call) => call.url.includes("inkbox.ai")).map((call) => call.body) };
+  }
+  const setBrain = (name: string) =>
+    send("/api/admin", { method: "POST", headers: { Authorization: "Bearer test-console" }, body: JSON.stringify({ command: `/brain ${name}` }) });
+
+  it("answers the owner in the same chat, once per message", async () => {
+    await setBrain("claude");
+    const { replies } = await text("hello", { message: { id: "same" } });
+    expect(replies).toEqual([{ conversation_id: "c1", text: "from claude" }]);
+    expect((await text("hello", { message: { id: "same" } })).replies).toHaveLength(1);
+  });
+
+  it("refuses forgeries and stays silent for everyone but the owner", async () => {
+    expect((await text("hi", { auth: "Bearer nope" })).status).toBe(403);
+    expect((await text("hi", { secrets: SECRETS })).status).toBe(503);
+    await text("hi", { from: STRANGER });
+    await text("hi", { message: { is_group: true } });
+    await text("hi", { message: { direction: "outbound" } });
+    await text("STOP");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("sends an @tag to that model and says who answered", async () => {
+    await setBrain("claude");
+    expect((await text("@grok you there?")).replies.at(-1).text).toBe("Grok: from grok");
+    expect((await text("@muse animate us")).replies.at(-1).text).toBe("Muse isn't connected yet, so this is Claude: from claude");
+  });
+
+  it("moves to the next model when one is down", async () => {
+    await setBrain("claude");
+    const stub = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input instanceof Request ? input.url : input).includes("anthropic") ? new Response("down", { status: 500 }) : stub(input, init));
+    expect((await text("hello")).replies.at(-1).text).toBe("from grok");
+  });
+
+  it("keeps commands behind the admin code", async () => {
+    expect((await text("/status")).replies.at(-1).text).toContain("locked");
+    expect((await text(CODE)).replies.at(-1).text).toContain("Admin on");
+    expect((await text("/status")).replies.at(-1).text).toContain("Brain:");
+    expect(calls.some((call) => call.url.includes("anthropic"))).toBe(false);
+  });
+
+  it("explains itself when sent only a photo", async () => {
+    expect((await text(null)).replies.at(-1).text).toContain("can't open photos");
   });
 });
 

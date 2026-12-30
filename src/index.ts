@@ -21,7 +21,17 @@ import {
   systemPrompt,
 } from "./agent";
 import { appAsset } from "./app";
-import { askBrain, brainReady, needsSearch, routeAuto, sha256Hex, type Model } from "./brains";
+import {
+  askBrain,
+  BRAIN_LABEL,
+  brainReady,
+  needsSearch,
+  routeAuto,
+  sha256Hex,
+  taggedBrain,
+  withBackups,
+  type Model,
+} from "./brains";
 import {
   type FacebookMessage,
   facebookMessages,
@@ -29,6 +39,7 @@ import {
   isValidFacebookSignature,
   sendFacebook,
 } from "./facebook";
+import { inkboxText, isValidInkboxRequest, sendInkbox, type InkboxText } from "./inkbox";
 import { contactCard, publicPage } from "./pages";
 import { Store } from "./store";
 import {
@@ -144,6 +155,9 @@ export default {
       if (request.method === "POST" && url.pathname === "/sms") {
         return handleTwilio(request, env, ctx, store, agentName);
       }
+      if (request.method === "POST" && url.pathname === "/inkbox") {
+        return handleInkbox(request, env, ctx, store, agentName);
+      }
       if (request.method === "GET" && url.pathname === "/facebook") {
         return verifyFacebook(url, env);
       }
@@ -223,6 +237,59 @@ async function handleTwilio(
 
   if (!result.reply) return twiml(twimlEmpty());
   return twiml(twimlMessage(isNew ? `${smsIntro(agentName)}\n\n${result.reply}` : result.reply));
+}
+
+async function handleInkbox(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  store: Store,
+  agentName: string,
+): Promise<Response> {
+  if (!env.INKBOX_API_KEY || !env.OWNER_PHONES) {
+    return new Response("Inkbox is not configured", { status: 503 });
+  }
+  const authorization = request.headers.get("Authorization") ?? "";
+  if (!(await isValidInkboxRequest(env.INKBOX_API_KEY, authorization))) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  const text = inkboxText(await request.json());
+  // This line is the owner's private assistant, so anyone else gets silence.
+  if (!text || !isOwner(env, text.phone)) return new Response("Ignored");
+  // The model can be slow, so it runs after this response.
+  ctx.waitUntil(answerInkbox(text, env, store, agentName));
+  return new Response("OK");
+}
+
+async function answerInkbox(text: InkboxText, env: Env, store: Store, agentName: string): Promise<void> {
+  try {
+    // Inkbox may deliver an event twice.
+    if (!(await store.claimFacebookMessage(`inkbox:${text.id}`))) return;
+    const reply = await inkboxReply(text, env, store, agentName);
+    if (reply) await sendInkbox(env.INKBOX_API_KEY ?? "", text.conversation, reply);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "unexpected error";
+    console.error(JSON.stringify({ event: "inkbox_failed", message: detail }));
+  }
+}
+
+async function inkboxReply(
+  { phone, body }: InkboxText,
+  env: Env,
+  store: Store,
+  agentName: string,
+): Promise<string | null> {
+  if (!body) return "I can't open photos or voice notes here yet. Type it out and I'll answer.";
+  if (commandOf(body) === "stop") return null;
+  // A sender's number can be faked, so commands still need the admin code here.
+  if (containsCode(env, phone, body)) return (await tryUnlock(store, env, phone, body)) ?? DENIED_TEXT;
+  if (body.startsWith("/")) {
+    return (await store.isAdmin(phone))
+      ? runCommand(store, env, phone, body)
+      : "Commands are locked here. Send your admin code first, or use the app.";
+  }
+  // Cloudflare stops work 30 seconds after the response, and sending takes a moment too.
+  return askOwnerBrains(store, env, agentName, body, 23_000);
 }
 
 function facebookReady(env: Env): boolean {
@@ -361,14 +428,25 @@ async function handleInbound(input: {
 
 /** The owner's app chat. The console token already proved who is asking. */
 async function answerOwner(store: Store, env: Env, agentName: string, body: string): Promise<string> {
-  const phone = OWNER_THREAD;
   if (body.startsWith("/")) {
     // Commands stay out of the saved chat, in case one is the admin code.
     return runCommand(store, env, "console", body);
   }
+  return askOwnerBrains(store, env, agentName, body, 60_000);
+}
+
+/** One chat with the owner, whether it arrives from the app or by text. */
+async function askOwnerBrains(
+  store: Store,
+  env: Env,
+  agentName: string,
+  body: string,
+  budgetMs: number,
+): Promise<string> {
+  const phone = OWNER_THREAD;
   await store.addMessage({ phone, direction: "in", body, source: "console" });
   const reply = await answer({
-    store, env, agentName, phone, body, source: "console", line: "assistant", patient: true,
+    store, env, agentName, phone, body, source: "console", line: "assistant", patient: true, budgetMs,
   });
   await store.addMessage({ phone, direction: "out", body: reply, source: "console" });
   return reply;
@@ -383,14 +461,21 @@ async function answer(input: {
   source: Source;
   line: Line;
   patient: boolean;
+  /** Longest the owner's answer may take, backups included. */
+  budgetMs?: number;
 }): Promise<string> {
-  const { store, env, agentName, phone, body, source, line, patient } = input;
+  const { store, env, agentName, phone, body, source, line, patient, budgetMs } = input;
+  const started = Date.now();
   const facebook = source === "facebook";
   const canSearch = line === "assistant" || source === "console";
   const setting = facebook ? "muse" : await currentBrain(store);
   let brain: Model | null;
   let search = false;
-  if (setting === "auto") {
+  const tagged = budgetMs ? taggedBrain(body) : null;
+  if (tagged) {
+    brain = tagged;
+    search = tagged === "claude" && needsSearch(body);
+  } else if (setting === "auto") {
     const route = routeAuto(env, body, canSearch);
     brain = route?.brain ?? null;
     search = route?.search ?? false;
@@ -410,21 +495,41 @@ async function answer(input: {
   if (search && !(await store.claimAiCall(searchLimit(env), `search:${new Date().toISOString().slice(0, 10)}`))) {
     search = false;
   }
-  const result = await askBrain(brain, {
+  const question = {
     env,
     phone,
-    model: (await store.getSetting(`model:${brain}`)) || undefined,
-    search,
-    timeoutMs: search ? (source === "console" ? 60_000 : patient ? 25_000 : 12_000) : undefined,
     system:
       line === "assistant"
         ? assistantPrompt(agentName)
         : systemPrompt(agentName, salesInfo ?? "", facebook ? "Facebook Messenger" : "SMS"),
     history: history.filter((message) => message.source !== "admin"),
     inbound: body,
-  });
-  if (result.ok) return result.text;
-  console.error(JSON.stringify({ event: "brain_failed", message: result.error }));
+  };
+  // The owner's messages move on to the next model when one fails. Everyone else gets one try.
+  for (const candidate of budgetMs ? withBackups(brain, env) : [brain]) {
+    const first = candidate === brain;
+    const searching = search && first;
+    let timeoutMs = searching ? (source === "console" ? 60_000 : patient ? 25_000 : 12_000) : undefined;
+    if (budgetMs) {
+      const left = budgetMs - (Date.now() - started);
+      if (left < 2000) break;
+      // Leave the backups enough time to answer.
+      timeoutMs = Math.min(left, first ? budgetMs * (searching ? 0.75 : 0.5) : 8000);
+    }
+    const result = await askBrain(candidate, {
+      ...question,
+      model: (await store.getSetting(`model:${candidate}`)) || undefined,
+      search: searching,
+      timeoutMs,
+    });
+    if (result.ok) {
+      if (!tagged) return result.text;
+      return first
+        ? `${BRAIN_LABEL[candidate]}: ${result.text}`
+        : `${BRAIN_LABEL[tagged]} ${brainReady(tagged, env) ? "didn't answer" : "isn't connected yet"}, so this is ${BRAIN_LABEL[candidate]}: ${result.text}`;
+    }
+    console.error(JSON.stringify({ event: "brain_failed", message: result.error }));
+  }
   return BUSY_TEXT;
 }
 

@@ -53,5 +53,7 @@ export type AgentSecrets = {
   FB_PAGE_TOKEN?: string;
   /** Any long random text. Facebook sends it once to prove the webhook is yours. */
   FB_VERIFY_TOKEN?: string;
+  /** Inkbox identity key. Connects the owner's Inkbox line to the assistant. */
+  INKBOX_API_KEY?: string;
   CONSOLE_TOKEN?: string;
 };

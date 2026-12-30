@@ -129,6 +129,27 @@ export function routeAuto(env: AgentSecrets, body: string, canSearch: boolean): 
   return brain ? { brain, search: false } : null;
 }
 
+/** Who steps in when the chosen model fails. The owner picked this order. */
+const BACKUP_ORDER: Model[] = ["claude", "grok", "gemini", "muse", "openai", "deepseek", "haiku", "frozen"];
+
+export function withBackups(first: Model, env: AgentSecrets): Model[] {
+  return [first, ...BACKUP_ORDER.filter((b) => b !== first && brainReady(b, env))];
+}
+
+const TAGS: Record<string, Model> = {
+  grok: "grok", claude: "claude", haiku: "haiku", gemini: "gemini", muse: "muse", deepseek: "deepseek",
+  frozen: "frozen", gpt: "openai", chatgpt: "openai", openai: "openai",
+};
+
+/** "@grok what's up" asks Grok for that one message. */
+export function taggedBrain(body: string): Model | null {
+  for (const [, tag] of body.matchAll(/(?:^|\s)@([a-z]+)\b/gi)) {
+    const brain = TAGS[(tag ?? "").toLowerCase()];
+    if (brain) return brain;
+  }
+  return null;
+}
+
 export async function askBrain(brain: Model, input: BrainInput): Promise<BrainResult> {
   if (!brainReady(brain, input.env)) {
     return { ok: false, error: `${BRAIN_LABEL[brain]} is not configured.` };

@@ -77,9 +77,22 @@ The first reply in each conversation says it is automated. Facebook always uses 
 | `TWILIO_PHONE_NUMBER` | The public | Firewall and sales agent. No web search. |
 | `ASSISTANT_PHONE_NUMBER` | Only `OWNER_PHONES` | Your personal assistant. Can search the web. Anyone else gets silence. |
 
-Point both numbers' **A Message Comes In** webhooks at `/sms`. The assistant number is a secret, because this repo is public. iMessage can't be connected: Apple has no API for it. An iPhone texting either number arrives as a normal SMS.
+Point both numbers' **A Message Comes In** webhooks at `/sms`. The assistant number is a secret, because this repo is public. An iPhone texting either number arrives as a normal SMS.
 
 Web searches can outlast Twilio's 15 seconds, so those answers come as a second text (needs `TWILIO_ACCOUNT_SID`). They cost about a cent each, with their own daily cap, `DAILY_SEARCH_LIMIT`.
+
+## Inkbox line
+
+An [Inkbox](https://inkbox.ai) number can be the private assistant instead of a second Twilio number. It works over iMessage and RCS, and only `OWNER_PHONES` get answers.
+
+```sh
+npx wrangler secret put INKBOX_API_KEY
+npx wrangler secret put OWNER_PHONES
+```
+
+Then subscribe `/inkbox` to `imessage.received`, with the value of `inkboxHookToken(key)` in `src/inkbox.ts` as the subscription's `auth_token`.
+
+Start a message with `@grok`, `@claude`, `@gpt`, `@gemini`, `@muse` or `@deepseek` to ask that model. If a model fails, the next connected one answers: Claude, Grok, Gemini, Muse, then GPT. The `/me` app works the same way.
 
 ## Models
 
